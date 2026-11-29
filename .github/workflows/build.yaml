@@ -47,6 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 20
+          persist-credentials: false
       # Substitution runs in the daemon, which never sees a step's environment:
       # a client-side `nix copy` reads AWS_* from the env, a daemon-side read
       # only consults root's credentials file (NixOS/nix#5723).
@@ -265,8 +266,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Check out the PR head branch so the fix commits back onto it; the
-          # persisted GITHUB_TOKEN is what `git push` uses below.
+          # Check out the PR head branch so the fix commits back onto it.
+          # claude-code-action sets up its own push credential, so the
+          # checkout's isn't kept.
+          persist-credentials: false
           ref: ${{ env.HEAD_REF }}
           fetch-depth: 20
       # Minimal surface for a job running on Dependabot input: disk + public
