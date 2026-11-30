@@ -209,14 +209,27 @@ let
       # Checks register up to half a minute after each push, one workflow or
       # app at a time; --watch would stop at the first ones to finish. So wait,
       # and start over when the head moved during the watch.
+      # On a private repo the fine-grained token has no Checks permission, so
+      # gh pr checks is refused; poll the head's Actions runs and commit
+      # statuses instead.
+      private=$(gh repo view "$repo" --json isPrivate -q 'select(.isPrivate) | 1')
       head=""
       while :; do
         now=$(gh pr view "$n" -R "$repo" --json headRefOid -q .headRefOid)
         [ "$now" != "$head" ] || break
         head=$now
         sleep 60
-        left=$((end - SECONDS))
-        timeout "$((left > 0 ? left : 1))" gh pr checks "$n" -R "$repo" --watch --interval 60 >/dev/null || true
+        if [ -z "$private" ]; then
+          left=$((end - SECONDS))
+          timeout "$((left > 0 ? left : 1))" gh pr checks "$n" -R "$repo" --watch --interval 60 >/dev/null || true
+        else
+          while [ "$SECONDS" -lt "$end" ]; do
+            runs=$(gh run list -R "$repo" --commit "$head" --limit 1000 --json status -q '.[] | select(.status != "completed") | .status')
+            statuses=$(gh api --paginate "repos/$repo/commits/$head/status" -q '.statuses[] | select(.state == "pending") | .state')
+            [ -n "$runs$statuses" ] || break
+            sleep 60
+          done
+        fi
         [ "$SECONDS" -lt "$end" ] || break
       done
       # Only CodeRabbit's comments: anyone can write a comment, but no user
@@ -259,7 +272,14 @@ let
       # can't show it.
       gh run list -R "$repo" --commit "$head" --status action_required --json name,url \
         -q '.[] | "waits for approval\t\(.name)\t\(.url)"'
-      gh pr checks "$n" -R "$repo"
+      if [ -z "$private" ]; then
+        gh pr checks "$n" -R "$repo"
+      else
+        echo "other apps' check runs can't be read with this token; Actions runs and commit statuses:"
+        gh run list -R "$repo" --commit "$head" --limit 1000 --json workflowName,status,conclusion,url \
+          -q '.[] | "\(if .status == "completed" then .conclusion else .status end)\t\(.workflowName)\t\(.url)"'
+        gh api --paginate "repos/$repo/commits/$head/status" -q '.statuses[] | "\(.state)\t\(.context)\t\(.target_url // "")"'
+      fi
     '';
   };
 
