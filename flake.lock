@@ -530,11 +530,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795364754,
-        "narHash": "sha256-8EoAwMcYc8UHWGWA4TeiP/UvMXCxGdNsmou5bOMjNXE=",
+        "lastModified": 1796026901,
+        "narHash": "sha256-cqEj1uCEswUM4HsSA6axNmyGfV1p404yKLOeSgkcKRo=",
         "owner": "lorenzbischof",
         "repo": "nix-secrets",
-        "rev": "c95e6687d363669c28ec4ca279ba1bcf4b442ca5",
+        "rev": "c2300c9c1468ed0927d41deb9752dff54e41a694",
         "type": "github"
       },
       "original": {
