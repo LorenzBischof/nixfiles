@@ -68,9 +68,6 @@ let
     printf 'username=x-access-token\npassword=%s\n' "$(< "$1")"
   '';
   gitConfig = pkgs.writeText "agent-gitconfig" ''
-    [user]
-      name = LorenzBischof
-      email = 1837725+LorenzBischof@users.noreply.github.com
     [credential "https://github.com"]
       helper =
       helper = ${credentialHelper} ${personalToken}
@@ -523,7 +520,15 @@ in
     };
   };
 
-  # Not programs.git.config, which would apply to lbischof too. The agent
+  programs.git = {
+    enable = true;
+    config.user = {
+      name = "LorenzBischof";
+      email = "1837725+LorenzBischof@users.noreply.github.com";
+    };
+  };
+
+  # The tokens stay out of programs.git.config, which lbischof reads too. The agent
   # instructions describe the GitHub setup above, so they are generated next
   # to it: Claude Code reads ~/CLAUDE.md as a parent of every working
   # directory, Codex reads only $CODEX_HOME/AGENTS.md (~/.codex, 0700 for its
