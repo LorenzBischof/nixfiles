@@ -59,6 +59,10 @@ Nix flakes only see files git tracks: `git add` new files before `nix build` or 
 
 When the worktree is clean and its commits are pushed, remove it with `git worktree remove`. Keep the branch if it has commits; delete it (`git branch -d`) if it has none. Don't force-remove a worktree with uncommitted changes without asking.
 
+### Repos not on github.com
+
+A repo hosted elsewhere you can only read, so nothing gets pushed. Have your branch reviewed as in "Before pushing for a PR", then remove the worktree and give the user the command for their own clone: `git fetch agent@vps:~/REPO BRANCH && git switch -C BRANCH FETCH_HEAD`. For a follow-up, add a new worktree from the branch and give the same command.
+
 # GitHub
 
 `git` and `gh` are already authenticated. Don't set `GH_TOKEN`, don't run `gh auth login`, and never read, print or copy a token. Both tools use the `lorenzbischof-agents` org token (full access to the org) for repos in `lorenzbischof-agents`, and a personal token (read contents and open PRs on `LorenzBischof` repos, read public repos anywhere) for everything else. So:
