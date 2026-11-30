@@ -98,6 +98,36 @@ in
             }
           ];
         }
+
+        {
+          id = "music_button_next";
+          alias = "Music button next track";
+          mode = "queued";
+          triggers = [
+            {
+              platform = "event";
+              event_type = "zha_event";
+              event_data.device_id = "fd63c223923f8ebdfbe6e31755dc5514";
+              event_data.command = "single";
+            }
+          ];
+          # Only while a music tag plays: the audiobook tags play single files,
+          # which have no next track. Titles as in the tags' automations.
+          conditions = [
+            {
+              condition = "state";
+              entity_id = "media_player.living_room";
+              state = "playing";
+            }
+            "{{ state_attr('media_player.living_room', 'media_playlist') in ['Herbstlieder für Kinder'] }}"
+          ];
+          actions = [
+            {
+              service = "media_player.media_next_track";
+              data.entity_id = "media_player.living_room";
+            }
+          ];
+        }
       ];
       homeassistant.media_dirs.media = mediaDir;
     };

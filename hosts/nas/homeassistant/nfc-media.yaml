@@ -82,6 +82,35 @@ actions:
         - action: media_player.media_play
           target:
             entity_id: "{{ player }}"
+        # A favorite is shuffled below; make sure a resumed one still is, since
+        # a tag lifted mid-load cancels the run before it gets that far.
+        - if: "{{ favorite }}"
+          then:
+          - action: media_player.shuffle_set
+            target:
+              entity_id: "{{ player }}"
+            data:
+              shuffle: true
+      # A favorite is queued. Sonos shuffles a queue as it loads if shuffle is
+      # already on, so the first track is random too. Keeping the queue and
+      # jumping to a random track instead saved only 0.3s (measured 2026-12-01).
+      - conditions: "{{ favorite }}"
+        sequence:
+        # Refused, and ignored, for some sources, hence again after the load.
+        - action: media_player.shuffle_set
+          target:
+            entity_id: "{{ player }}"
+          data:
+            shuffle: true
+        - action: media_player.play_media
+          target:
+            entity_id: "{{ player }}"
+          data: !input file
+        - action: media_player.shuffle_set
+          target:
+            entity_id: "{{ player }}"
+          data:
+            shuffle: true
       default:
       - action: media_player.play_media
         target:
@@ -97,14 +126,26 @@ actions:
     # Read live here rather than using `loaded`, which was rendered when the
     # automation triggered: by the time a swapped-in tag has started playing,
     # the previous tag's pause must see the new episode and stand down.
-    - condition: template
-      value_template: >-
+    #
+    # Wait for it, too: a tag lifted mid-load cancels the run but not the Sonos
+    # call already under way, which starts playing only after this event.
+    - wait_template: &own_playing >-
         {% if favorite %}
           {% set now_loaded = state_attr(player, 'media_playlist') | default('', true) %}
         {% else %}
           {% set now_loaded = (state_attr(player, 'media_content_id') | default('', true)).split('?')[0].split('/')[-1] %}
         {% endif %}
         {{ wanted != '' and is_state(player, 'playing') and now_loaded == wanted }}
+      timeout: 10
+      continue_on_timeout: false
+    - action: media_player.media_pause
+      target:
+        entity_id: "{{ player }}"
+    # A load still in flight can start playback again right after that pause,
+    # e.g. when the tag was placed while its playlist was already playing.
+    - delay: 2
+    - condition: template
+      value_template: *own_playing
     - action: media_player.media_pause
       target:
         entity_id: "{{ player }}"
