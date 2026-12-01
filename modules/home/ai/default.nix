@@ -253,7 +253,8 @@ in
 
     programs.voxtype = {
       enable = true;
-      # Use the upstream ONNX package for Parakeet transcription on the CPU.
+      # Upstream's ONNX package also carries the Vulkan GGUF worker that Parakeet
+      # Ultra runs on; the ONNX engines stay available to fall back to v3.
       # TODO: nixpkgs' cargoSetupHook forces onig_sys and libsqlite3-sys onto
       # system libraries since #537108, and the voxtype flake doesn't provide
       # them (nixpkgs' own voxtype got both in #585434). No upstream issue or
@@ -274,13 +275,13 @@ in
         hotkey.enabled = false;
         status.icon_theme = "material";
         engine = "parakeet";
-        # A TDT transducer, punctuated, 25 European languages,
-        # fp32 weights (2.6 GB). Also batch-only — this is the v3 the registry
-        # recommends, not the `parakeet-unified-en-0.6b` that the streaming
-        # pipeline needs, which is English-only and was tried and dropped. No
-        # thread knob exists; parakeet-rs sizes its own ONNX session. Fetched
-        # with `voxtype setup --download --model parakeet-tdt-0.6b-v3`.
-        parakeet.model = "parakeet-tdt-0.6b-v3";
+        # Moondream's post-trained parakeet-tdt-0.6b-v3: same 25 European
+        # languages, punctuated, batch-only. The .gguf name makes voxtype run it
+        # through transcribe.cpp, where the default `gguf_backend = "auto"` uses
+        # Vulkan on the iGPU. `parakeet-unified-en-0.6b`, which the streaming
+        # pipeline needs, is English-only and was tried and dropped. Fetched with
+        # `voxtype setup --download --model parakeet-ultra-Q8_0.gguf`.
+        parakeet.model = "parakeet-ultra-Q8_0.gguf";
         # The floating waveform panel duplicates what the quickshell bar
         # already draws (the level strip and the state icon in
         # modules/home/wayland/quickshell), and it cannot render anyway: this
