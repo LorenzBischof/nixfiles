@@ -1,8 +1,7 @@
-diff --git a/server/conversation-metadata.test.ts b/server/conversation-metadata.test.ts
-index c70dd8c..9a8faa3 100644
---- a/server/conversation-metadata.test.ts
-+++ b/server/conversation-metadata.test.ts
-@@ -189,6 +189,22 @@ describe("context use", () => {
+diff -ruN a/server/conversation-metadata.test.ts b/server/conversation-metadata.test.ts
+--- a/server/conversation-metadata.test.ts	2026-12-01 05:06:37.965990545 +0000
++++ b/server/conversation-metadata.test.ts	2026-12-01 05:06:38.366993705 +0000
+@@ -194,6 +194,22 @@
      expect(long.context).toEqual({ used: 30_003, window: 1_000_000 });
    });
  
@@ -25,11 +24,10 @@ index c70dd8c..9a8faa3 100644
    it("reads omp's usage shape, with no window to go by", () => {
      const entry = { type: "message", message: { role: "assistant", model: "gpt-6", usage: { input: 2, output: 7_000, cacheRead: 10_000, cacheWrite: 22_000 } } };
      expect(parseConversationMetadata(jsonl(entry), "omo-transcript").context).toEqual({ used: 32_002, window: null });
-diff --git a/server/conversation-metadata.ts b/server/conversation-metadata.ts
-index 68f9071..eb80290 100644
---- a/server/conversation-metadata.ts
-+++ b/server/conversation-metadata.ts
-@@ -142,7 +142,7 @@ export function parseConversationMetadata(text: string, source: ConversationResp
+diff -ruN a/server/conversation-metadata.ts b/server/conversation-metadata.ts
+--- a/server/conversation-metadata.ts	2026-12-01 05:06:37.965990545 +0000
++++ b/server/conversation-metadata.ts	2026-12-01 05:06:38.367993712 +0000
+@@ -142,7 +142,7 @@
    for (const line of text.split("\n")) {
      let entry: RecordValue;
      try { entry = record(JSON.parse(line)); } catch { continue; }
@@ -38,7 +36,7 @@ index 68f9071..eb80290 100644
      if (source === "grok-transcript") {
        const update = record(record(entry.params).update);
        if (entry.method === "session/update" && update.sessionUpdate === "user_message_chunk") {
-@@ -213,6 +213,13 @@ export function parseConversationMetadata(text: string, source: ConversationResp
+@@ -216,6 +216,13 @@
        if (entry.type === "assistant" && entry.isSidechain !== true && label(message.model)) {
          const usage = record(message.usage);
          metadata.context = contextOf(count(usage.input_tokens) + count(usage.cache_creation_input_tokens) + count(usage.cache_read_input_tokens), metadata.model, null, metadata.context);
@@ -52,27 +50,25 @@ index 68f9071..eb80290 100644
        }
      }
    }
-diff --git a/shared/protocol.ts b/shared/protocol.ts
-index 0fb0440..2889547 100644
---- a/shared/protocol.ts
-+++ b/shared/protocol.ts
-@@ -784,6 +784,11 @@ export interface ConversationMetadata {
-    * response reports its usage. `window` is null when the transcript does not say it.
+diff -ruN a/shared/protocol.ts b/shared/protocol.ts
+--- a/shared/protocol.ts	2026-12-01 05:06:38.024991015 +0000
++++ b/shared/protocol.ts	2026-12-01 05:06:38.369748745 +0000
+@@ -813,6 +813,11 @@
     */
    context?: PaneContext;
-+  /**
+   /**
 +   * Claude Code: until when (ms since the epoch) the prompt cache its last request wrote or read
 +   * stays warm, and that cache's lifetime in ms; absent until a request reports cache tokens.
 +   */
 +  cache?: { expires_at: number; ttl: number };
-   /**
++  /**
     * The provider the conversation runs at, as omp, omo, gjc and pi name it (`anthropic`,
     * `openai-codex`): set by a model change and by each answer, absent when none is named.
-diff --git a/src/components/Composer.css b/src/components/Composer.css
-index c81726b..bfe3a63 100644
---- a/src/components/Composer.css
-+++ b/src/components/Composer.css
-@@ -297,6 +297,13 @@
+    */
+diff -ruN a/src/components/Composer.css b/src/components/Composer.css
+--- a/src/components/Composer.css	2026-12-01 05:06:38.030991062 +0000
++++ b/src/components/Composer.css	2026-12-01 05:06:38.370198790 +0000
+@@ -344,6 +344,13 @@
    stroke-linecap: round;
  }
  
@@ -86,11 +82,10 @@ index c81726b..bfe3a63 100644
  .composer-context.is-low {
    color: var(--status-blocked);
  }
-diff --git a/src/components/Composer.tsx b/src/components/Composer.tsx
-index 341f993..0adb228 100644
---- a/src/components/Composer.tsx
-+++ b/src/components/Composer.tsx
-@@ -167,6 +167,28 @@ function ContextRing({ context }: { context: NonNullable<ConversationMetadata["c
+diff -ruN a/src/components/Composer.tsx b/src/components/Composer.tsx
+--- a/src/components/Composer.tsx	2026-12-01 05:06:38.030991062 +0000
++++ b/src/components/Composer.tsx	2026-12-01 05:06:44.797532373 +0000
+@@ -168,6 +168,28 @@
    </span>;
  }
  
@@ -119,30 +114,29 @@ index 341f993..0adb228 100644
  function useMediaQuery(query: string): boolean {
    const [matches, setMatches] = useState(() => window.matchMedia?.(query).matches === true);
    useEffect(() => {
-@@ -1097,7 +1119,7 @@ export function Composer({
+@@ -1144,7 +1166,7 @@
      return () => observer.disconnect();
    }, [strip?.branch, strip?.folder, strip?.path, worktree, facesLoaded, t]);
-   useLayoutEffect(fitStatus, [fitStatus, agent, metadata?.model, metadata?.reasoning_effort,
+   useLayoutEffect(fitStatus, [fitStatus, agent, metadata?.model, metadata?.reasoning_effort, metadata?.permission_mode,
 -    metadata?.context?.window, mobile, usageCaption, usage?.problem, hintText, dictation.shown, backgroundTasks,
 +    metadata?.context?.window, metadata?.cache !== undefined, mobile, usageCaption, usage?.problem, hintText, dictation.shown, backgroundTasks,
      plan?.done, plan?.total, plan?.current, statusCompact, facesLoaded, t]);
    const menuId = `composer-menu-${paneId}`;
    const menuClose = (
-@@ -1455,6 +1477,7 @@ export function Composer({
-                 </span>
+@@ -1504,6 +1526,7 @@
+                 <ClipboardList aria-hidden="true" />
                </span>}
-               {metadata?.context && <ContextRing context={metadata.context} />}
+               {metadata?.context && <ContextRing context={metadata.context} focusable={!mobile} />}
 +              {metadata?.cache && <CacheMark cache={metadata.cache} />}
                {usage !== undefined && isCurrent(usage) && usageLimit !== undefined && <span
                  className={`composer-usage${usageLimit.used_percent >= HIGH_PERCENT ? " is-high" : ""}${usage.recorded ? " is-recorded" : ""}`}
                  title={`${usageName(usage)}${usageRecorded ? `\n${usageRecorded.join("\n")}` : ""}\n${usageDetail}`}
-diff --git a/src/lib/useChatCallbacks.ts b/src/lib/useChatCallbacks.ts
-index 94d3b61..253599a 100644
---- a/src/lib/useChatCallbacks.ts
-+++ b/src/lib/useChatCallbacks.ts
-@@ -93,7 +93,8 @@ export function useChatCallbacks(deps: ChatCallbacksDeps) {
-       && previous.value?.reasoning_effort === value?.reasoning_effort
+diff -ruN a/src/lib/useChatCallbacks.ts b/src/lib/useChatCallbacks.ts
+--- a/src/lib/useChatCallbacks.ts	2026-12-01 05:06:38.083991484 +0000
++++ b/src/lib/useChatCallbacks.ts	2026-12-01 05:06:38.371411989 +0000
+@@ -94,7 +94,8 @@
        && previous.value?.provider === value?.provider
+       && previous.value?.permission_mode === value?.permission_mode
        && previous.value?.context?.used === value?.context?.used
 -      && previous.value?.context?.window === value?.context?.window ? previous : { pane, value });
 +      && previous.value?.context?.window === value?.context?.window
