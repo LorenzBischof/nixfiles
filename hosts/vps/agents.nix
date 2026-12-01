@@ -17,23 +17,14 @@ let
   # all - https://github.com/herdrdev/herdr/issues/4972.
   ovis = llmAgents.ovis.override {
     runtime = "herdr-core";
-    # TODO: on herdr-core, Claude Code's grey prompt suggestion is refused as
-    # "input box may not be empty" whenever hc's coloured and plain screen reads
-    # differ by a row anywhere, far above the input box included. The patch
-    # compares only the box rows when hc gives no scroll info.
-    # https://github.com/devswha/ovis/issues/4321, no upstream fix yet (still
-    # the whole-screen check on main and in v0.5.9 as of 2026-11). Drop once
-    # ovis ships a fix for it.
-    #
-    # TODO: chat mode shows no prompt cache state. The second patch reads until
+    # TODO: chat mode shows no prompt cache state. The patch reads until
     # when the Claude prompt cache stays warm from the transcript, beside the
     # context ring it already reads there, and shows that time next to the ring,
     # or a warning once the cache has gone cold.
-    # No upstream issue or PR (none on devswha/ovis as of 2026-11). Drop once
+    # No upstream issue or PR (none on devswha/ovis as of 2026-12). Drop once
     # ovis shows the cache state itself.
     ovis-unwrapped = llmAgents.ovis.unwrapped.overrideAttrs (old: {
       patches = (old.patches or [ ]) ++ [
-        ./ovis-claude-suggestion.patch
         ./ovis-cache-mark.patch
       ];
     });
