@@ -7,7 +7,7 @@
 #
 # `operations.json` is ours too, and overrides the one in the source tree. Those
 # are the persisted GraphQL query hashes the server replays, and Galaxus rotates
-# them whenever it deploys a new frontend, which breaks all seven tools at once.
+# them whenever it deploys a new frontend, which breaks every tool using one.
 # Owning that one file here means a rotation is an edit in this repo, rather than
 # waiting for the upstream fork to notice and then bumping the pin.
 {

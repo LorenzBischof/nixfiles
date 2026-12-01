@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Is every persisted GraphQL operation hash still accepted by the shop? When
-// Galaxus deploys a new frontend it rotates them and all seven tools fail at
-// once, so this runs daily on vps and exports the answer as a node-exporter
+// Galaxus deploys a new frontend it rotates them and every tool using a rotated
+// one fails, so this runs daily on vps and exports the answer as a node-exporter
 // textfile metric; the alert threshold lives centrally in monitoring.nix.
 //
 // Upstream's scripts/check-hashes.mjs does the same probe but imports
@@ -11,12 +11,11 @@
 // hash complains about a missing variable while a rotated one answers "The
 // specified persisted operation key is invalid." - both inside an HTTP 200.
 //
-// No browser and no page fetch, which is why this works on vps at all: the
-// GraphQL endpoints answer from there, the HTML and JS bundles a hash *refresh*
-// would need are refused. Refreshing stays manual, on framework, and lands in
+// No browser and no page fetch: one small GraphQL request per operation. The
+// refresh, which does need the HTML and JS bundles, is the
+// .agents/skills/galaxus-refresh-hashes skill and lands in
 // packages/galaxus-mcp/operations.json.
-import { mkdtempSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "node:fs";
 import { GalaxusClient, GalaxusError, OPERATION_NAMES } from "./dist/client.js";
 
 const client = new GalaxusClient({});
@@ -29,6 +28,8 @@ for (const operation of OPERATION_NAMES) {
     // No error at all means the operation takes no variables - the hash is fine
     // either way.
   } catch (error) {
+    // Upstream's client names its own `npm run refresh-hashes` in the hint it
+    // gives for a rotated key; that text is what identifies one here.
     if (error instanceof GalaxusError && error.hint?.includes("refresh-hashes")) {
       stale.push(operation);
     } else if (error instanceof GalaxusError && /API error on/.test(error.message)) {
@@ -60,18 +61,14 @@ const metrics = [
   "",
 ].join("\n");
 
-const directory = process.env.GALAXUS_TEXTFILE_DIRECTORY;
-if (!directory) {
+// The unit points this into its own runtime directory and moves the file into
+// the collector's directory itself - see hosts/vps/galaxus.nix.
+const file = process.env.GALAXUS_METRICS_FILE;
+if (!file) {
   // Handy when running this by hand.
   process.stdout.write(metrics);
 } else {
-  // The collector must never read a half-written file, so write it elsewhere and
-  // rename it into place. A directory alongside, not a `.$$` suffix in the
-  // collector's own directory, which would be scraped as a metrics file itself.
-  const staging = mkdtempSync(join(directory, ".galaxus-hashes-"));
-  const temporary = join(staging, "galaxus-hashes.prom");
-  writeFileSync(temporary, metrics);
-  renameSync(temporary, join(directory, "galaxus-hashes.prom"));
+  writeFileSync(file, metrics);
 }
 
 if (stale.length) {
@@ -79,7 +76,7 @@ if (stale.length) {
     `galaxus-mcp: ${stale.length}/${OPERATION_NAMES.length} operation hashes have rotated: ${stale.join(", ")}`,
   );
   console.error(
-    "Re-capture them headed on framework (npm run refresh-hashes), copy the result into " +
+    "Re-capture them with the galaxus-refresh-hashes skill, which updates " +
       "packages/galaxus-mcp/operations.json, then `just switch vps`.",
   );
 }

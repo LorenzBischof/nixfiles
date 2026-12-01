@@ -229,10 +229,10 @@ in
             rules:
               # The Galaxus MCP server on vps replays the storefront's own
               # persisted GraphQL operations, and the shop rotates their hashes
-              # whenever it deploys a new frontend - which breaks all seven tools
-              # at once. The daily check on vps exports the count; re-capturing
-              # them needs a headed browser on framework, so this is a
-              # do-something alert, not a wait-and-see one.
+              # whenever it deploys a new frontend - which breaks every tool using
+              # a rotated one. The daily check on vps exports how many operations
+              # it no longer accepts; nothing re-captures them unattended, so this
+              # is a do-something alert, not a wait-and-see one.
               - alert: GalaxusHashesStale
                 expr: galaxus_stale_operation_hashes > 0
                 for: 2h
@@ -240,17 +240,22 @@ in
                   severity: warning
                 annotations:
                   summary: "Galaxus query hashes have rotated ({{ $value }} stale)"
-                  description: "The shop no longer accepts {{ $value }} of the persisted query hashes, so galaxus-mcp tools are failing. Re-capture them headed on framework (npm run refresh-hashes), copy the result into packages/galaxus-mcp/operations.json, then switch vps."
+                  description: "The shop no longer accepts {{ $value }} of the persisted query hashes, so galaxus-mcp tools are failing. Re-capture them with the galaxus-refresh-hashes skill, which updates packages/galaxus-mcp/operations.json, then switch vps."
               # The check itself going quiet hides a rotation, so alert on the
               # metric ageing out. last_over_time bridges scrape gaps; the daily
               # timer means 3 days is several missed runs, not one late one.
+              # absent_over_time covers a series that is gone or never existed;
+              # its matchers give it the same labels as the first half, so the
+              # two never fire as separate alerts.
               - alert: GalaxusHashCheckStale
-                expr: (time() - last_over_time(galaxus_hash_check_timestamp_seconds[1w])) / 86400 > 3
+                expr: >-
+                  (time() - last_over_time(galaxus_hash_check_timestamp_seconds[1w])) / 86400 > 3
+                  or absent_over_time(galaxus_hash_check_timestamp_seconds{job="node", instance="vps"}[3d])
                 labels:
                   severity: info
                 annotations:
-                  summary: "Galaxus hash check has not run for {{ $value | printf \"%.0f\" }} days"
-                  description: "galaxus-hash-check.service on {{ $labels.instance }} has not completed successfully in {{ $value | printf \"%.0f\" }} days, so a hash rotation would go unnoticed."
+                  summary: "Galaxus hash check has not reported for over 3 days"
+                  description: "galaxus-hash-check.service on {{ $labels.instance }} has not completed successfully for over 3 days, or its metric is missing altogether, so a hash rotation would go unnoticed."
           - name: mcp
             rules:
               # The public MCP name is the one service here reachable from off
