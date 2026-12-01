@@ -77,23 +77,39 @@ in
   };
 
   # The shop rotates the persisted query hashes the server replays whenever it
-  # deploys a new frontend, and that breaks all seven tools at once. This asks
-  # the shop whether each one is still accepted - no browser, one small request
-  # per operation - and exports the answer for the alert on nas to pick up.
+  # deploys a new frontend, and that breaks every tool using a rotated one. This
+  # asks the shop whether each operation is still accepted - no browser, one
+  # small request per operation - and exports the answer for the alert on nas
+  # to pick up.
   #
-  # Re-capturing them is the part that cannot happen here: it needs the HTML and
-  # the JS bundles, which this host is refused (the GraphQL endpoints answer it
-  # fine). So a rotation is fixed by hand on framework, into
-  # packages/galaxus-mcp/operations.json.
+  # Re-capturing them is .agents/skills/galaxus-refresh-hashes, into
+  # packages/galaxus-mcp/operations.json. It needs the storefront HTML and JS
+  # bundles, which this host was once refused; on 2026-12-01 the skill's
+  # refresh.py captured every hash from vps itself under xvfb-run, with no bot
+  # check.
   systemd.services.galaxus-hash-check = {
     description = "Check the Galaxus persisted query hashes are still accepted";
-    environment.GALAXUS_TEXTFILE_DIRECTORY = textfileDirectory;
+    environment.GALAXUS_METRICS_FILE = "%t/galaxus-hash-check/galaxus-hashes.prom";
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${galaxus-mcp}/bin/galaxus-mcp-check-hashes";
+      # The textfile directory is root's 0755, which a dynamic user cannot
+      # write to whatever ReadWritePaths says. So the check writes into its own
+      # runtime directory and root moves the result into place: copied under a
+      # name the collector ignores, then renamed, so it never reads half a file.
+      # The check owns that directory and could plant a symlink to a secret or
+      # a FIFO there, so root reads it with nofollow and nonblock. (Not
+      # StandardOutput=: it applies to these commands too, and truncate: would
+      # empty the file before the mv.) These only run when the check
+      # succeeded, so a failed run leaves the last good metric and its
+      # timestamp ageing for GalaxusHashCheckStale.
+      ExecStartPost = [
+        "+${pkgs.coreutils}/bin/dd if=%t/galaxus-hash-check/galaxus-hashes.prom of=${textfileDirectory}/.galaxus-hashes.prom.tmp iflag=nofollow,nonblock status=none"
+        "+${pkgs.coreutils}/bin/mv -f ${textfileDirectory}/.galaxus-hashes.prom.tmp ${textfileDirectory}/galaxus-hashes.prom"
+      ];
+      RuntimeDirectory = "galaxus-hash-check";
 
       DynamicUser = true;
-      ReadWritePaths = [ textfileDirectory ];
       ProtectSystem = "strict";
       ProtectHome = true;
       PrivateTmp = true;
