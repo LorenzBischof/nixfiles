@@ -37,6 +37,9 @@ let
   user = "agent";
   # Pinned so the slice below can name it.
   uid = 1001;
+  # The Xvfb display below, and the cookie that keeps it the agent's.
+  xDisplay = ":99";
+  xAuthority = "/run/user/${toString uid}/xvfb.auth";
 
   # Two fine-grained PATs, because one can only reach the repos of a single
   # owner: the personal token (LorenzBischof: contents read, PRs; read access
@@ -500,9 +503,45 @@ in
     };
   };
 
+  # A display for headed browsers: shops answer headless Chromium with a
+  # CAPTCHA where a headed one loads. Xvfb rather than a headless Wayland
+  # compositor, as it is what Playwright documents for headed runs on Linux.
+  # Any local user can reach an X socket, so a cookie in the agent's runtime
+  # directory keeps the display, and the sessions in it, the agent's. The
+  # cookie doesn't stop another user from taking :99 first and posing as the
+  # server; that needs a local account acting before Xvfb starts, and the only
+  # other one able to is lbischof, who is root anyway.
+  systemd.user.services.xvfb = {
+    description = "Xvfb display for the agents' headed browsers";
+    wantedBy = [ "default.target" ];
+    unitConfig.ConditionUser = user;
+    path = [
+      pkgs.xauth
+      pkgs.util-linux
+    ];
+    # A new cookie each start. Without the file Xvfb would let anyone in, but
+    # a failed preStart keeps it from starting at all.
+    preStart = ''
+      xauth -q -f ${xAuthority} add ${xDisplay} . "$(mcookie)"
+    '';
+    serviceConfig = {
+      ExecStart = "${pkgs.xvfb}/bin/Xvfb ${xDisplay} -auth ${xAuthority}";
+      Restart = "on-failure";
+    };
+  };
+
   # Both MCP servers run locally, so no DNS, TLS or nginx hop is needed.
   my.programs.agents = {
     enable = true;
+    # Upstream closes only a headless browser after an hour without commands,
+    # so a headed one gets the same timeout rather than run on after its agent
+    # is gone.
+    browserEnv = {
+      DISPLAY = xDisplay;
+      XAUTHORITY = xAuthority;
+      PLAYWRIGHT_MCP_HEADLESS = "false";
+      PLAYWRIGHT_MCP_IDLE_TIMEOUT = "3600000";
+    };
     # Local to this host over stdio, with no network service: the graph lives
     # in ~agent/basic-memory and only the agents here use it. A shared server
     # was tried and reverted (2026-11-13) for its unauthenticated REST API.

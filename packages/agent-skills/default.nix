@@ -11,6 +11,7 @@
   playwright,
   chromium,
   browser ? chromium,
+  browserEnv ? { },
 }:
 let
   workLogExtract = writers.writePython3Bin "work-log-extract" {
@@ -33,6 +34,7 @@ let
     runtimeInputs = [ nodejs ];
     text = ''
       export PLAYWRIGHT_MCP_EXECUTABLE_PATH=${lib.getExe browser}
+      ${lib.concatLines (lib.mapAttrsToList (n: v: "export ${n}=${lib.escapeShellArg v}") browserEnv)}
       exec node ${playwright}/cli.js cli "$@"
     '';
   };

@@ -15,7 +15,7 @@ let
     claude-code = llmAgents.claude-code;
     inherit (pkgs) codex;
     skillPackages = [
-      (pkgs.callPackage ../../../packages/agent-skills { inherit (cfg) browser; })
+      (pkgs.callPackage ../../../packages/agent-skills { inherit (cfg) browser browserEnv; })
       llmAgents.herdr-core
     ];
     inherit (cfg) mcpServers plugins;
@@ -40,6 +40,15 @@ in
       default = pkgs.chromium;
       defaultText = lib.literalExpression "pkgs.chromium";
       description = "Browser that playwright-cli drives.";
+    };
+    browserEnv = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        DISPLAY = ":99";
+        PLAYWRIGHT_MCP_HEADLESS = "false";
+      };
+      description = "Environment playwright-cli runs with.";
     };
     plugins = lib.mkOption {
       type = with lib.types; attrsOf (either path (attrsOf (nullOr path)));
