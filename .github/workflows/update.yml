@@ -25,6 +25,10 @@ jobs:
           - package: autoconsent
           - package: dumbpipe
           - package: prometheus-restic-exporter
+          # Its newest GitHub releases are betas and sidecar builds, which
+          # crowd the stable ones out of the feed nix-update reads by default.
+          - package: ovis-desktop
+            args: --use-github-releases --version-regex ^v(\d+\.\d+\.\d+)$
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,13 +44,15 @@ jobs:
         id: update
         env:
           PACKAGE: ${{ matrix.package }}
+          ARGS: ${{ matrix.args }}
         # TODO: nix-update 1.17.0 can't evaluate a flake that Nix hasn't copied
         # to the store, which Nix >= 2.36 no longer does on its own
         # (Mic92/nix-update#707, fixed by #708 after 1.17.0). Pinned to a master
         # commit with the fix; take nixpkgs#nix-update again once it ships a
         # release after 1.17.0.
         run: |
-          nix run github:Mic92/nix-update/fbd4818050ac -- --flake "$PACKAGE" \
+          # shellcheck disable=SC2086 # ARGS holds several flags
+          nix run github:Mic92/nix-update/fbd4818050ac -- --flake "$PACKAGE" $ARGS \
             --write-commit-message "$RUNNER_TEMP/commit-message"
           # Empty when the package is already current.
           if [ -s "$RUNNER_TEMP/commit-message" ]; then

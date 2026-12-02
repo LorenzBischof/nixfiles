@@ -278,6 +278,10 @@
           galaxus-mcp = pkgs.callPackage ./packages/galaxus-mcp { src = inputs.galaxus-mcp; };
           prometheus-restic-exporter = pkgs.callPackage ./packages/prometheus-restic-exporter.nix { };
         }
+        # An x86_64 AppImage.
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          ovis-desktop = pkgs.callPackage ./packages/ovis-desktop.nix { };
+        }
       );
       apps.${system}.framework-agent-vm =
         (nixos-agent-test-vm.mkAgentVm {
