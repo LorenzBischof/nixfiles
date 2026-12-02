@@ -63,6 +63,8 @@ PanelWindow {
             anchors.right: parent.right
             spacing: Config.moduleSpacing
 
+            AutoDictate {}
+
             IdleInhibit {}
 
             BluetoothStatus {}

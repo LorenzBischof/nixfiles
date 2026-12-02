@@ -18,5 +18,6 @@
     ./private-egress.nix
     ./detect-reboot-required.nix
     ./detect-syncthing-conflicts
+    ./keypress-activity
   ];
 }

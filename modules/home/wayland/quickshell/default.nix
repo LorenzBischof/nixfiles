@@ -14,6 +14,16 @@ let
     lib.getExe osConfig.hardware.fw-fanctrl.package
   );
 
+  # Follows the always-on dictation unit, if this host has it; the bar leaves
+  # its toggle out otherwise.
+  autoDictateWatch = lib.optionalString config.my.programs.autoDictate.enable (
+    lib.getExe (
+      pkgs.writers.writePython3Bin "auto-dictate-watch" {
+        libraries = [ pkgs.python3Packages.jeepney ];
+      } (builtins.readFile ./auto-dictate-watch.py)
+    )
+  );
+
   idleInhibitUnit = "idle-inhibit.service";
 
   # Reports the reasons of every active idle inhibitor, and whether the one
@@ -451,6 +461,17 @@ let
         readonly property int waveformWidth: root.waveformBars * (root.waveformBarWidth + root.waveformBarSpacing) - root.waveformBarSpacing
         readonly property int waveformHeight: Math.ceil(metrics.height)
 
+        // The strip is drawn against the loudest bar heard lately rather than
+        // against full scale, so a microphone with its gain turned down still
+        // fills the strip. That reference jumps straight up to a louder bar
+        // and sinks back with this half-life, slowly enough that a pause
+        // between sentences does not blow the room noise up to full height.
+        // It never sinks below the floor: in a silent room there is nothing to
+        // scale up, and below roughly -30 dBFS a peak is noise, not a voice.
+        readonly property int waveformReferenceHalfLife: 3000
+        readonly property real waveformReferenceFloor: 0.03
+        readonly property real waveformReferenceDecay: Math.pow(0.5, root.waveformBarInterval / root.waveformReferenceHalfLife)
+
         readonly property string voxtype: ${builtins.toJSON (lib.getExe config.programs.voxtype.package)}
         readonly property string voxtypeAudioBridge: ${builtins.toJSON (lib.getExe' config.programs.voxtype.package "voxtype-audio-bridge")}
         readonly property string pavucontrol: ${builtins.toJSON (lib.getExe pkgs.pavucontrol)}
@@ -458,6 +479,8 @@ let
         readonly property string idleInhibitToggle: ${builtins.toJSON (lib.getExe idleInhibitToggle)}
         readonly property string idleInhibitWatch: ${builtins.toJSON (lib.getExe idleInhibitWatch)}
         readonly property string fwFanctrl: ${builtins.toJSON fwFanctrl}
+        readonly property string autoDictateWatch: ${builtins.toJSON autoDictateWatch}
+        readonly property string systemctl: ${builtins.toJSON (lib.getExe' pkgs.systemd "systemctl")}
 
         FontMetrics {
             id: metrics

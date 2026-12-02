@@ -20,12 +20,19 @@ Singleton {
     property var status: null
 
     // Levels oldest first, one per bar of the strip, each the loudest sample
-    // of the window it covers.
+    // of the window it covers as a fraction of the reference below, so 1 is
+    // as loud as anything heard lately.
     property var levels: root.silence()
 
     // Peak of the window being filled, and how many frames have gone into it.
     property real windowPeak: 0
     property int windowFrames: 0
+
+    // The loudest peak heard lately, which the levels above are drawn as a
+    // fraction of (see Config.waveformReference*). Kept across recordings:
+    // the microphone's gain is the same from one to the next, so a new one
+    // starts already scaled for it. 0.2 is where speech sat at full gain.
+    property real reference: 0.2
 
     readonly property string statusClass: root.status?.class ?? ""
 
@@ -59,7 +66,10 @@ Singleton {
         if (root.windowFrames < Config.waveformFramesPerBar)
             return;
 
-        root.shift(root.windowPeak);
+        // Scaled as it enters, so a column keeps the height it was drawn at
+        // while the reference moves on under the ones that come after it.
+        root.reference = Math.max(root.windowPeak, root.reference * Config.waveformReferenceDecay, Config.waveformReferenceFloor);
+        root.shift(root.windowPeak / root.reference);
         root.windowPeak = 0;
         root.windowFrames = 0;
     }

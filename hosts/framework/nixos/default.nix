@@ -29,6 +29,8 @@
     detect-reboot-required.enable = true;
     detect-syncthing-conflicts.enable = true;
     nixpkgs-age-monitor.enable = true;
+    # For auto-dictate: whether something was typed between two segments.
+    keypress-activity.enable = true;
   };
   # upower automatically hibernates when battery is low
   services.upower = {

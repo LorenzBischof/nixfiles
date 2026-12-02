@@ -50,9 +50,9 @@ Item {
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width
-                    // Square root rather than the raw amplitude: speech peaks
-                    // sit around a fifth of full scale, so drawn linearly the
-                    // strip would be a flat line with the occasional spike. No
+                    // Square root rather than the level itself: the loudest
+                    // syllable sets the reference, so drawn linearly the rest
+                    // of a sentence would be a flat line under its spike. No
                     // floor under it: a column that has never held audio draws
                     // nothing at all, rather than putting a full-width line
                     // across the strip before a word has been said.

@@ -261,7 +261,7 @@ in
             [app_id="Logseq" tiling] focus; [app_id="Logseq" floating] scratchpad show
           '';
           "${mod}+x" = "exec warpd --hint";
-          "ssharp" = "exec voxtype record start";
+          "--no-repeat ssharp" = "exec voxtype record start";
           "--release ssharp" = "exec voxtype record stop";
 
           # Tap Right-Ctrl to put the F-row legend up for a few seconds on a

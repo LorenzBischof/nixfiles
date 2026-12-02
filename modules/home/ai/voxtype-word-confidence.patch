@@ -1,0 +1,139 @@
+diff --git a/crates/gguf-worker/src/main.rs b/crates/gguf-worker/src/main.rs
+index b2cd05c..bdd9dd5 100644
+--- a/crates/gguf-worker/src/main.rs
++++ b/crates/gguf-worker/src/main.rs
+@@ -61,23 +61,31 @@ pub(crate) trait Transcriber {
+ }
+ 
+ /// One answer to voxtype: the text, and the words with their times in
+-/// milliseconds from the start of the clip (empty when there are none).
++/// milliseconds from the start of the clip (empty when there are none) and
++/// the model's confidence in each, when it gives one.
+ pub(crate) struct Reply {
+     pub text: String,
+-    pub words: Vec<(String, i64, i64)>,
++    pub words: Vec<(String, i64, i64, Option<f32>)>,
+ }
+ 
+ impl Reply {
+     /// The protocol line. `words` is only sent when there are some, so a
+     /// voxtype that predates it reads the same `{"ok":true,"text":..}` as
+     /// ever, and a voxtype that knows it sees no field from an old worker.
++    /// The same goes for a word's `p`, sent only when the model gives one.
+     fn to_json(&self) -> serde_json::Value {
+         let mut line = serde_json::json!({ "ok": true, "text": self.text });
+         if !self.words.is_empty() {
+             line["words"] = self
+                 .words
+                 .iter()
+-                .map(|(text, t0, t1)| serde_json::json!({ "text": text, "t0": t0, "t1": t1 }))
++                .map(|(text, t0, t1, p)| {
++                    let mut word = serde_json::json!({ "text": text, "t0": t0, "t1": t1 });
++                    if let Some(p) = p {
++                        word["p"] = serde_json::json!(p);
++                    }
++                    word
++                })
+                 .collect();
+         }
+         line
+@@ -221,13 +229,16 @@ mod tests {
+         );
+         let timed = Reply {
+             text: "Hello there.".into(),
+-            words: vec![("Hello".into(), 320, 560), ("there.".into(), 600, 980)],
++            words: vec![
++                ("Hello".into(), 320, 560, None),
++                ("there.".into(), 600, 980, Some(0.5)),
++            ],
+         };
+         assert_eq!(
+             timed.to_json(),
+             serde_json::json!({ "ok": true, "text": "Hello there.", "words": [
+                 { "text": "Hello", "t0": 320, "t1": 560 },
+-                { "text": "there.", "t0": 600, "t1": 980 },
++                { "text": "there.", "t0": 600, "t1": 980, "p": 0.5 },
+             ]})
+         );
+     }
+diff --git a/crates/gguf-worker/src/parakeet.rs b/crates/gguf-worker/src/parakeet.rs
+index c916a2f..6c68072 100644
+--- a/crates/gguf-worker/src/parakeet.rs
++++ b/crates/gguf-worker/src/parakeet.rs
+@@ -112,7 +112,7 @@ impl Transcriber for ParakeetGgufTranscriber {
+             merged
+         } else {
+             let transcript = gguf::run(&mut session, samples, &options)?;
+-            words = word_times(&transcript.words);
++            words = word_times(&transcript.words, &transcript.tokens);
+             transcript.text.trim().to_string()
+         };
+ 
+@@ -125,19 +125,64 @@ impl Transcriber for ParakeetGgufTranscriber {
+     }
+ }
+ 
+-/// transcribe.cpp's word rows as (text, start ms, end ms), blank ones dropped.
+-fn word_times(words: &[transcribe_cpp::Word]) -> Vec<(String, i64, i64)> {
++/// transcribe.cpp's word rows as (text, start ms, end ms, confidence), blank
++/// ones dropped.
++fn word_times(
++    words: &[transcribe_cpp::Word],
++    tokens: &[transcribe_cpp::Token],
++) -> Vec<(String, i64, i64, Option<f32>)> {
+     words
+         .iter()
+         .filter(|w| !w.text.trim().is_empty())
+-        .map(|w| (w.text.trim().to_string(), w.t0_ms, w.t1_ms.max(w.t0_ms)))
++        .map(|w| {
++            (
++                w.text.trim().to_string(),
++                w.t0_ms,
++                w.t1_ms.max(w.t0_ms),
++                word_confidence(w, tokens),
++            )
++        })
+         .collect()
+ }
+ 
++/// The mean of the word's token probabilities: the TDT decoder's softmax
++/// probability of each token it emitted. `None` when the tokens are missing
++/// or carry none (transcribe.cpp marks that with NaN).
++fn word_confidence(word: &transcribe_cpp::Word, tokens: &[transcribe_cpp::Token]) -> Option<f32> {
++    let first = usize::try_from(word.first_token).ok()?;
++    let n = usize::try_from(word.n_tokens).ok()?;
++    let ps: Vec<f32> = tokens
++        .get(first..first.checked_add(n)?)?
++        .iter()
++        .map(|t| t.p)
++        .filter(|p| p.is_finite())
++        .collect();
++    (!ps.is_empty()).then(|| ps.iter().sum::<f32>() / ps.len() as f32)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn word_confidence_averages_its_own_tokens() {
++        let token = |p| transcribe_cpp::Token { p, ..Default::default() };
++        let tokens = [token(0.9), token(0.5), token(0.7), token(f32::NAN)];
++        let word = |first_token, n_tokens| transcribe_cpp::Word {
++            first_token,
++            n_tokens,
++            text: "w".into(),
++            ..Default::default()
++        };
++        let close = |got: Option<f32>, want: f32| (got.unwrap() - want).abs() < 1e-6;
++        assert!(close(word_confidence(&word(1, 2), &tokens), 0.6));
++        // A NaN token is left out rather than poisoning the mean.
++        assert!(close(word_confidence(&word(2, 2), &tokens), 0.7));
++        assert_eq!(word_confidence(&word(3, 1), &tokens), None);
++        assert_eq!(word_confidence(&word(3, 2), &tokens), None);
++        assert_eq!(word_confidence(&word(-1, 1), &tokens), None);
++    }
++
+     fn wav_samples(path: &str) -> Vec<f32> {
+         let mut reader = hound::WavReader::open(path).unwrap();
+         let spec = reader.spec();

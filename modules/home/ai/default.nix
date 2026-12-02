@@ -211,7 +211,80 @@ let
     executable = lib.getExe pkgs.llm-agents.pi;
     configDirName = ".pi";
   };
+  # TODO: wtype sleeps 2 ms after every key press and again after every release
+  # even without `-d`, so a 200-character dictation takes most of a second to
+  # appear. 0.2 ms is tuned for foot, where all 30 test runs of up to 1000
+  # characters came through exact. Firefox scrambled 3 of 7 runs of 1000
+  # characters at 0.2 ms and 0 of 76 at 0.5 ms, so go back to 500 if dictating
+  # into other apps starts to matter (agent VM, 2026-12-01).
+  # https://github.com/atx/wtype/issues/73 asks for no delay by default, still
+  # open as of 2026-12. Drop once a wtype release makes the sleep optional.
+  fastWtype = pkgs.wtype.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace main.c --replace-fail "usleep(2000);" "usleep(200);"
+    '';
+  });
   renderedAgentsMd = builtins.readFile cfg.agentsFile;
+
+  # TODO: voxtype's GGUF worker drops the per-token confidence that
+  # transcribe.cpp's Parakeet decoder computes; the patch sends each word's
+  # mean as "p", which auto-dictate logs. Ours alone, not offered upstream as
+  # of 2026-12. Drop once voxtype's worker reports it, or auto-dictate stops
+  # logging it.
+  stockGgufWorker = inputs.voxtype.packages.${system}.gguf-worker-vulkan;
+  ggufWorker = stockGgufWorker.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./voxtype-word-confidence.patch ];
+  });
+
+  # Smart Turn v3.2, the int8 CPU build (BSD-2-Clause), which tells auto-dictate
+  # whether a pause ends the speaker's turn.
+  smartTurn = pkgs.fetchurl {
+    url = "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx";
+    hash = "sha256-K7AmMWsUpmBIanWxczzT+6uML9AxTcmve+SfjMqWfk8=";
+  };
+
+  # Always-on English dictation, the auto-dictate user unit the bar toggles;
+  # see auto-dictate.py. Silero's ONNX model comes out of the source rather
+  # than the Python package, which would pull in 2.8 GB of torch.
+  autoDictate = pkgs.writers.writePython3Bin "auto-dictate" {
+    libraries = with pkgs.python3Packages; [
+      langid
+      numpy
+      onnxruntime
+    ];
+    flakeIgnore = [
+      "E203" # black-style slices
+      "E501"
+      "W503"
+    ];
+    makeWrapperArgs = [
+      "--prefix"
+      "PATH"
+      ":"
+      (lib.makeBinPath [
+        pkgs.pipewire
+        fastWtype
+        pkgs.sway # swaymsg, to tell whether focus moved between segments
+      ])
+      "--add-flags"
+      "${pkgs.python3Packages.silero-vad.src}/src/silero_vad/data/silero_vad.onnx"
+      "--add-flags"
+      smartTurn
+      "--add-flags"
+      "${config.programs.voxtype.package}/bin/voxtype-gguf-worker"
+      "--add-flags"
+      config.programs.voxtype.settings.parakeet.model
+      # SCOWL size 60, the usual spell-check list. In tests on logged
+      # transcripts, 35 lacked "yeah" and "typo", and 70 let "English
+      # Ritter." through.
+      "--add-flags"
+      "${pkgs.scowl}/share/dict/wamerican.60"
+    ]
+    ++ lib.optionals osConfig.my.services.keypress-activity.enable [
+      "--add-flags"
+      "--keypresses=${osConfig.my.services.keypress-activity.file}"
+    ];
+  } (builtins.readFile ./auto-dictate.py);
 in
 {
   imports = [
@@ -224,6 +297,9 @@ in
       default = ./AGENTS.md;
       description = "Source AGENTS.md file for AI tools.";
     };
+  };
+  options.my.programs.autoDictate = {
+    enable = lib.mkEnableOption "an always-on English dictation toggle in the bar";
   };
   config = lib.mkIf cfg.enable {
     home.packages = [
@@ -260,16 +336,28 @@ in
       # them (nixpkgs' own voxtype got both in #585434). No upstream issue or
       # fix, still missing on voxtype main as of 2026-11. Drop the override
       # once the flake's onnx build lists oniguruma and sqlite.
-      package = inputs.voxtype.packages.${system}.onnx.overrideAttrs {
+      package = inputs.voxtype.packages.${system}.onnx.overrideAttrs (old: {
         paths = [
           (inputs.voxtype.packages.${system}.voxtype-onnx-unwrapped.overrideAttrs (old: {
             buildInputs = old.buildInputs ++ [
               pkgs.oniguruma
               pkgs.sqlite
             ];
+            # The patched worker, in place of the stock one beside the binary.
+            postInstall =
+              assert lib.assertMsg
+                (lib.hasInfix (builtins.unsafeDiscardStringContext "${stockGgufWorker}/bin") old.postInstall)
+                "voxtype no longer links its Vulkan GGUF worker: fix or drop the ggufWorker override";
+              lib.replaceStrings [ "${stockGgufWorker}/bin" ] [ "${ggufWorker}/bin" ] old.postInstall;
           }))
         ];
-      };
+        # The wrapper's wtype comes first on PATH, so swap it in the wrapper.
+        buildCommand =
+          assert lib.assertMsg
+            (lib.hasInfix (builtins.unsafeDiscardStringContext "${pkgs.wtype}/bin") old.buildCommand)
+            "voxtype's wrapper no longer uses pkgs.wtype: fix or drop the fastWtype override";
+          lib.replaceStrings [ "${pkgs.wtype}/bin" ] [ "${fastWtype}/bin" ] old.buildCommand;
+      });
       service.enable = true;
       settings = {
         hotkey.enabled = false;
@@ -313,6 +401,26 @@ in
       Unit.X-Restart-Triggers = [
         "${config.xdg.configFile."voxtype/config.toml".source}"
       ];
+    };
+
+    # Started and stopped by the bar's toggle, never at login: a microphone
+    # that types into whatever has focus is not something to come back on by
+    # itself in a new session. It outlives bar restarts, and a switch restarts
+    # it only when the listener itself changes. Unplugging the charger makes it
+    # exit cleanly, which on-failure does not restart.
+    systemd.user.services.auto-dictate = lib.mkIf config.my.programs.autoDictate.enable {
+      Unit = {
+        Description = "Always-on English dictation";
+        PartOf = [ "graphical-session.target" ];
+        After = [ "graphical-session.target" ];
+        Requisite = [ "graphical-session.target" ];
+      };
+      Service = {
+        Type = "notify";
+        ExecStart = lib.getExe autoDictate;
+        Restart = "on-failure";
+        RestartSec = 5;
+      };
     };
 
     programs.opencode = {

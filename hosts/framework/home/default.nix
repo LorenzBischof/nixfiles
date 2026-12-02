@@ -33,6 +33,7 @@ in
   my.programs.git.enable = true;
   my.programs.herdr.enable = true;
   my.profiles.ai.enable = true;
+  my.programs.autoDictate.enable = true;
   my.programs.foot.urgentNtfyTopic = secrets.ntfy-alertmanager;
 
   services.kanshi = {
