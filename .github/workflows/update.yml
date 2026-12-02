@@ -1,0 +1,61 @@
+# Bumps the packages we pin by hand in packages/ to their newest upstream
+# release, one pull request each; Dependabot covers only the flake inputs.
+# nix-update rewrites the version and every hash. The PRs are not auto-merged:
+# build.yaml builds them beside the cache signing key, and a release nobody has
+# looked at should not reach main on its own. They are opened with GITHUB_TOKEN,
+# which starts no workflows, so build.yaml doesn't run by itself: close and
+# reopen the PR to run it.
+name: update
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: autoconsent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      # Nix fetches every input to evaluate the flake, the private nix-secrets
+      # too. The packages read no secret, so the public stub stands in, and this
+      # job needs no token for it. Only packages/ is committed, so the changed
+      # flake.lock stays here.
+      - name: Lock nix-secrets to the stub
+        run: nix flake lock --override-input nix-secrets path:./ci/secrets-stub
+      - name: nix-update
+        id: update
+        env:
+          PACKAGE: ${{ matrix.package }}
+        # TODO: nix-update 1.17.0 can't evaluate a flake that Nix hasn't copied
+        # to the store, which Nix >= 2.36 no longer does on its own
+        # (Mic92/nix-update#707, fixed by #708 after 1.17.0). Pinned to a master
+        # commit with the fix; take nixpkgs#nix-update again once it ships a
+        # release after 1.17.0.
+        run: |
+          nix run github:Mic92/nix-update/fbd4818050ac -- --flake "$PACKAGE" \
+            --write-commit-message "$RUNNER_TEMP/commit-message"
+          # Empty when the package is already current.
+          if [ -s "$RUNNER_TEMP/commit-message" ]; then
+            echo "title=$(head -n1 "$RUNNER_TEMP/commit-message")" >> "$GITHUB_OUTPUT"
+          fi
+      - if: ${{ steps.update.outputs.title != '' }}
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          add-paths: packages/
+          branch: update/${{ matrix.package }}
+          delete-branch: true
+          commit-message: ${{ steps.update.outputs.title }}
+          title: ${{ steps.update.outputs.title }}
+          body-path: ${{ runner.temp }}/commit-message
