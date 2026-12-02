@@ -296,6 +296,8 @@
                   user = "lbischof";
                 };
               };
+              # The S3 cache key is a secret the VM can't decrypt; nix-daemon won't start without it.
+              systemd.services.nix-daemon.serviceConfig.EnvironmentFile = lib.mkForce [ ];
               services.tailscale.enable = lib.mkForce false;
               services.syncthing.enable = lib.mkForce false;
               virtualisation.libvirtd.enable = lib.mkForce false;
