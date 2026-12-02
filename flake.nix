@@ -276,6 +276,7 @@
           cook-cli-server = pkgs.callPackage ./packages/cook-cli-server.nix { };
           dumbpipe = pkgs.callPackage ./packages/dumbpipe.nix { };
           galaxus-mcp = pkgs.callPackage ./packages/galaxus-mcp { src = inputs.galaxus-mcp; };
+          prometheus-restic-exporter = pkgs.callPackage ./packages/prometheus-restic-exporter.nix { };
         }
       );
       apps.${system}.framework-agent-vm =
