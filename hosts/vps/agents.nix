@@ -41,6 +41,9 @@ let
   xDisplay = ":99";
   xAuthority = "/run/user/${toString uid}/xvfb.auth";
 
+  # Answers cookie banners in the agents' browser: see there.
+  autoconsent = pkgs.callPackage ../../packages/autoconsent.nix { };
+
   # Two fine-grained PATs, because one can only reach the repos of a single
   # owner: the personal token (LorenzBischof: contents read, PRs; read access
   # to public repos anywhere) and the org token (lorenzbischof-agents: full
@@ -541,6 +544,7 @@ in
       XAUTHORITY = xAuthority;
       PLAYWRIGHT_MCP_HEADLESS = "false";
       PLAYWRIGHT_MCP_IDLE_TIMEOUT = "3600000";
+      PLAYWRIGHT_MCP_INIT_SCRIPT = "${autoconsent}/dist/autoconsent.standalone.js";
     };
     # Local to this host over stdio, with no network service: the graph lives
     # in ~agent/basic-memory and only the agents here use it. A shared server

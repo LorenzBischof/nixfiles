@@ -267,6 +267,7 @@
           pkgs = pkgsFor.${system};
         in
         {
+          autoconsent = pkgs.callPackage ./packages/autoconsent.nix { };
           basic-memory = pkgs.callPackage ./packages/basic-memory { inherit inputs; };
           # Exposed for CI: the auto-fix job hands this store path to
           # claude-code-action instead of letting it run its own install.
