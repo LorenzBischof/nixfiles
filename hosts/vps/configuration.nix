@@ -38,7 +38,7 @@
       acme = {
         enable = true;
         dnsProvider = "cloudflare";
-        environmentFile = config.age.secrets.cloudflare-token.path;
+        credentialFiles.CLOUDFLARE_DNS_API_TOKEN_FILE = config.age.secrets.cloudflare-dns-token.path;
       };
     };
   };
