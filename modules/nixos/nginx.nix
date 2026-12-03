@@ -49,10 +49,10 @@ in
           default = "cloudflare";
           description = "DNS provider for ACME challenges";
         };
-        environmentFile = lib.mkOption {
-          type = lib.types.nullOr lib.types.path;
-          default = null;
-          description = "Environment file for DNS provider credentials";
+        credentialFiles = lib.mkOption {
+          type = lib.types.attrsOf lib.types.path;
+          default = { };
+          description = "DNS provider credentials, as lego `_FILE` variables";
         };
         extraLegoFlags = lib.mkOption {
           type = lib.types.listOf lib.types.str;
@@ -107,8 +107,8 @@ in
           message = duplicatePorts;
         }
         {
-          assertion = cfg.nginx.acme.enable -> (cfg.nginx.acme.environmentFile != null);
-          message = "my.homelab.nginx.acme.environmentFile must be set when ACME is enabled";
+          assertion = cfg.nginx.acme.enable -> (cfg.nginx.acme.credentialFiles != { });
+          message = "my.homelab.nginx.acme.credentialFiles must be set when ACME is enabled";
         }
       ];
 
@@ -158,7 +158,7 @@ in
         defaults.email = secrets.acme-email;
         certs."${cfg.domain}" = {
           dnsProvider = cfg.nginx.acme.dnsProvider;
-          environmentFile = cfg.nginx.acme.environmentFile;
+          inherit (cfg.nginx.acme) credentialFiles;
           extraDomainNames = [ "*.${cfg.domain}" ];
           group = "nginx";
           extraLegoFlags = cfg.nginx.acme.extraLegoFlags;
