@@ -43,7 +43,7 @@
           "authelia-session-secret"
           "authelia-storage-encryption-key"
           "authelia-users"
-          "cloudflare-token"
+          "cloudflare-dns-token"
           "dawarich-oidc-env"
           "hedgedoc-env"
           "nix-daemon-env"
@@ -59,7 +59,7 @@
         vps = ageSecrets [
           "agents-pr"
           "agents-push-org"
-          "cloudflare-token"
+          "cloudflare-dns-token"
           "cooklang-deploy-key"
           "mcp-nginx-auth"
           "nix-daemon-env"
