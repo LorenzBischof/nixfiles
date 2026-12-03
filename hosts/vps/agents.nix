@@ -416,6 +416,9 @@ in
     # The user manager, and so every terminal, start at boot and outlive every
     # SSH session. hc would enable this itself if it were off.
     linger = true;
+    # Read the system journal without root, to debug the services here. See
+    # the coredump and retention settings below for what that exposes.
+    extraGroups = [ "systemd-journal" ];
     # For `hc attach`.
     openssh.authorizedKeys.keys = config.users.users.lbischof.openssh.authorizedKeys.keys ++ [
       # The Herdr phone app, which reaches hc over SSH (`hc connect`).
