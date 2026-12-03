@@ -86,9 +86,10 @@
   # so that it's lower than system and user slice overall
   # instead of only being lower in system slice
   systemd.services.nix-daemon.serviceConfig.Slice = "-.slice";
-  # Builds using the daemon get the S3 cache's read-only key from its
-  # environment (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY).
-  systemd.services.nix-daemon.serviceConfig.EnvironmentFile = config.age.secrets.nix-daemon-env.path;
+  # Builds using the daemon get the S3 cache's read-only key from an AWS
+  # credentials file, a systemd credential (%d is its directory).
+  systemd.services.nix-daemon.serviceConfig.LoadCredential = "aws:${config.age.secrets.nix-daemon-aws-credentials.path}";
+  systemd.services.nix-daemon.environment.AWS_SHARED_CREDENTIALS_FILE = "%d/aws";
   # Prefer the daemon in login sessions. Rebuilds must evaluate and build as
   # the user (nixos-rebuild --elevate sudo), not under sudo: sudo strips this
   # and root would then bypass the daemon, losing the cache credentials.
