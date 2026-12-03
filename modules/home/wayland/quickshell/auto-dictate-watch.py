@@ -21,9 +21,8 @@ conn = open_dbus_connection(bus="SESSION")
 manager = DBusAddress(
     "/org/freedesktop/systemd1", SYSTEMD, interface=SYSTEMD + ".Manager"
 )
-path = conn.send_and_get_reply(
-    new_method_call(manager, "LoadUnit", "s", (UNIT,))
-).body[0]
+load_unit = new_method_call(manager, "LoadUnit", "s", (UNIT,))
+path = conn.send_and_get_reply(load_unit).body[0]
 # No sender: signals carry systemd's unique name, which the local filter
 # would compare literally against the well-known one. The path is its alone.
 changes = MatchRule(
