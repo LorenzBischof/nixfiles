@@ -403,6 +403,13 @@ in
     })
   ];
 
+  # The agent user reads the whole system journal (systemd-journal below), so
+  # keep secrets out of it. systemd-coredump logs a crashed process's full
+  # environment (COREDUMP_ENVIRON) there, EnvironmentFile secrets included.
+  systemd.coredump.enable = false;
+  # And keep only a month, so whatever a service does log by mistake ages out.
+  services.journald.settings.Journal.MaxRetentionSec = "1month";
+
   users.users.${user} = {
     inherit uid;
     isNormalUser = true;
