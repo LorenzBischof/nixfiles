@@ -30,7 +30,7 @@
     {
       nixosModules = {
         laptop = {
-          imports = [ (ageSecrets [ "nix-daemon-env" ]) ];
+          imports = [ (ageSecrets [ "nix-daemon-aws-credentials" ]) ];
           # The real module sets these; CI only builds.
           users.allowNoPasswordLogin = true;
           age.identityPaths = [ "/etc/ssh/ssh_host_ed25519_key" ];
@@ -46,7 +46,7 @@
           "cloudflare-dns-token"
           "dawarich-oidc-env"
           "hedgedoc-env"
-          "nix-daemon-env"
+          "nix-daemon-aws-credentials"
           "offline-backup-password"
           "outline-oidc-secret"
           "paperless-password"
@@ -62,7 +62,7 @@
           "cloudflare-dns-token"
           "cooklang-deploy-key"
           "mcp-nginx-auth"
-          "nix-daemon-env"
+          "nix-daemon-aws-credentials"
           "ovis-token"
         ];
       };
