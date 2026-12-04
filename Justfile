@@ -71,7 +71,3 @@ check: add
     set -euo pipefail
     overrides=$(./override-input.sh)
     nix flake check $overrides
-
-code:
-    sudo -v
-    opencode
