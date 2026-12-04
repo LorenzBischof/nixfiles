@@ -16,6 +16,7 @@
     ./open-webui.nix
     ./mcp.nix
     ./agents.nix
+    ./frontends
     ../../modules/nixos
   ];
   nixpkgs.config.allowUnfree = true;
