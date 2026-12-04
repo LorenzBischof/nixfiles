@@ -135,6 +135,11 @@ in
   # environment.
   home.packages = with pkgs; [
     (pkgs.callPackage ../../../packages/ovis-desktop.nix { })
+    # Pairs with T3 Code's server on the vps (hosts/vps/t3code). Without
+    # its bundled claude and codex, so threads run here use our wrappers.
+    (llm-agents.t3code-desktop.override {
+      t3code = llm-agents.t3code.override { providerPackages = [ ]; };
+    })
     github-cli
     mullvad-browser
     keepassxc
