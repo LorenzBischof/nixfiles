@@ -423,11 +423,6 @@ in
       };
     };
 
-    programs.opencode = {
-      enable = true;
-      package = pkgs.llm-agents.opencode;
-    };
-
     home.file = {
       # Global Claude Code context file
       ".claude/CLAUDE.md".text = renderedAgentsMd;
