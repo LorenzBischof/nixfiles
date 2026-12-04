@@ -16,8 +16,8 @@ let
     inherit (pkgs) codex;
     skillPackages = [
       (pkgs.callPackage ../../../packages/agent-skills { inherit (cfg) browser browserEnv; })
-      llmAgents.herdr-core
     ];
+    hcSkillPackages = [ llmAgents.herdr-core ];
     inherit (cfg) mcpServers plugins;
     claudeSettings = cfg.claude.settings;
     claudeFlagSettings = { };
