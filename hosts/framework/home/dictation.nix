@@ -40,6 +40,15 @@ in
 {
   services.numen.phrases = phrases;
 
+  # Reset the built-in mic's gain whenever auto-dictate starts, since other
+  # apps change it. 18104 (28%, -33.5 dB) is what puts the ALC285 at Capture
+  # 58/63 with Internal Mic Boost 0. That was the best of four settings
+  # measured 2026-12-04: 31 dB of voice over noise, peaks at -13 dBFS. Lower
+  # capture gain lost 6 dB of that; +10 dB boost added noise, and +20 clipped.
+  # The "-" keeps a missing mic from blocking dictation.
+  systemd.user.services.auto-dictate.Service.ExecStartPre =
+    "-${lib.getExe' pkgs.pulseaudio "pactl"} set-source-volume alsa_input.pci-0000_c1_00.6.analog-stereo 18104";
+
   systemd.user.services.dictation-stop = {
     Unit = {
       Description = "Stop voxtype dictation on a hiss";

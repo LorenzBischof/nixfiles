@@ -96,9 +96,9 @@ index c916a2f..6c68072 100644
          .collect()
  }
  
-+/// The mean of the word's token probabilities: the TDT decoder's softmax
-+/// probability of each token it emitted. `None` when the tokens are missing
-+/// or carry none (transcribe.cpp marks that with NaN).
++/// The least of the word's token probabilities, as NeMo aggregates them: the
++/// TDT decoder's softmax probability of each token it emitted. `None` when
++/// the tokens are missing or carry none (transcribe.cpp marks that with NaN).
 +fn word_confidence(word: &transcribe_cpp::Word, tokens: &[transcribe_cpp::Token]) -> Option<f32> {
 +    let first = usize::try_from(word.first_token).ok()?;
 +    let n = usize::try_from(word.n_tokens).ok()?;
@@ -108,7 +108,7 @@ index c916a2f..6c68072 100644
 +        .map(|t| t.p)
 +        .filter(|p| p.is_finite())
 +        .collect();
-+    (!ps.is_empty()).then(|| ps.iter().sum::<f32>() / ps.len() as f32)
++    ps.into_iter().reduce(f32::min)
 +}
 +
  #[cfg(test)]
@@ -116,7 +116,7 @@ index c916a2f..6c68072 100644
      use super::*;
  
 +    #[test]
-+    fn word_confidence_averages_its_own_tokens() {
++    fn word_confidence_is_its_least_sure_token() {
 +        let token = |p| transcribe_cpp::Token { p, ..Default::default() };
 +        let tokens = [token(0.9), token(0.5), token(0.7), token(f32::NAN)];
 +        let word = |first_token, n_tokens| transcribe_cpp::Word {
@@ -126,8 +126,8 @@ index c916a2f..6c68072 100644
 +            ..Default::default()
 +        };
 +        let close = |got: Option<f32>, want: f32| (got.unwrap() - want).abs() < 1e-6;
-+        assert!(close(word_confidence(&word(1, 2), &tokens), 0.6));
-+        // A NaN token is left out rather than poisoning the mean.
++        assert!(close(word_confidence(&word(1, 2), &tokens), 0.5));
++        // A NaN token is left out rather than poisoning the minimum.
 +        assert!(close(word_confidence(&word(2, 2), &tokens), 0.7));
 +        assert_eq!(word_confidence(&word(3, 1), &tokens), None);
 +        assert_eq!(word_confidence(&word(3, 2), &tokens), None);

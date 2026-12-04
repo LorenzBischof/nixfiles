@@ -26,12 +26,15 @@ let
 
   # TODO: voxtype's GGUF worker drops the per-token confidence that
   # transcribe.cpp's Parakeet decoder computes; the patch sends each word's
-  # mean as "p", which auto-dictate logs. Ours alone, not offered upstream as
-  # of 2026-12. Drop once voxtype's worker reports it, or auto-dictate stops
-  # logging it.
+  # least sure token as "p", which auto-dictate judges and logs. Ours alone,
+  # not offered upstream as of 2026-12. Drop once voxtype's worker reports it,
+  # or auto-dictate stops using it.
   stockGgufWorker = inputs.voxtype.packages.${system}.gguf-worker-vulkan;
   ggufWorker = stockGgufWorker.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ./voxtype-word-confidence.patch ];
+    # Its tests rebuild the whole crate for little: the patch's own is a
+    # one-line minimum.
+    doCheck = false;
   });
 
   # Smart Turn v3.2, the int8 CPU build (BSD-2-Clause), which tells auto-dictate
@@ -41,6 +44,69 @@ let
     hash = "sha256-K7AmMWsUpmBIanWxczzT+6uML9AxTcmve+SfjMqWfk8=";
   };
 
+  # TitaNet-small (NeMo, CC-BY-4.0) as sherpa-onnx exports it: a voice's
+  # embedding, which tells the user's voice from others'.
+  speakerModel = pkgs.fetchurl {
+    url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx";
+    hash = "sha256-rUoYAkhdizTHItKp0EJJZi8uzl0op6A5BjyiL1FaeJ4=";
+  };
+
+  # Brouhaha (MIT): per frame, speech, SNR and C50, the last of which tells
+  # speech close to the microphone from speech across the room. Exported to
+  # ONNX at build time, so the unit needs no torch.
+  echoModel =
+    pkgs.runCommand "brouhaha.onnx"
+      {
+        nativeBuildInputs = [
+          (pkgs.python3.withPackages (
+            ps: with ps; [
+              einops
+              onnx
+              pyannote-audio
+            ]
+          ))
+        ];
+        src = pkgs.fetchFromGitHub {
+          owner = "marianne-m";
+          repo = "brouhaha-vad";
+          rev = "9132cbe62ac78f90abdbc21bcf6ec6cfe9bb4891";
+          hash = "sha256-CKhG2xYWGjo5XTjg07pr+20B9TwAXOdRa/crFZAmv8Y=";
+        };
+      }
+      ''
+        export HOME=$TMPDIR
+        python3 ${./brouhaha-export.py} $src $src/models/best/checkpoints/best.ckpt $out
+      '';
+
+  # Kokoro v1.0 as sherpa-onnx packs it (Apache-2.0), which reads replies
+  # aloud in auto-dictate's voice mode. On 6 CPU threads it makes speech at a
+  # third of its length (2026-12-10), so the next sentence is ready before the
+  # one playing ends; Piper's lessac, the voice before it, was 15x faster but
+  # flat. The int8 pack is 4x slower on this CPU than this fp32 one.
+  kokoroVoice = pkgs.fetchzip {
+    url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2";
+    hash = "sha256-HKrjB25Dqlu7p000Js6S6+y32h/dDEjn7vQqWnCU74E=";
+  };
+
+  t3VoiceLogin = pkgs.writers.writePython3Bin "t3-voice-login" {
+    flakeIgnore = [ "E501" ];
+    makeWrapperArgs = [
+      "--prefix"
+      "PATH"
+      ":"
+      (lib.makeBinPath [ pkgs.xdg-utils ])
+    ];
+  } (builtins.readFile ./t3-voice-login.py);
+
+  voiceCfg = config.my.programs.autoDictate.voice;
+  coordinatorCfg = config.my.programs.coordinator;
+
+  # voxtype's text.replacements, for dictation-replacements to suggest only
+  # what they don't fix yet.
+  replacements = pkgs.writeText "voxtype-replacements.json" (
+    builtins.toJSON (config.programs.voxtype.settings.text.replacements or { })
+  );
+
   # Always-on English dictation, the auto-dictate user unit the bar toggles;
   # see auto-dictate.py. Silero's ONNX model comes out of the source rather
   # than the Python package, which would pull in 2.8 GB of torch.
@@ -49,6 +115,7 @@ let
       langid
       numpy
       onnxruntime
+      sherpa-onnx
     ];
     flakeIgnore = [
       "E203" # black-style slices
@@ -60,6 +127,7 @@ let
       "PATH"
       ":"
       (lib.makeBinPath [
+        pkgs.libnotify # notify-send, for transcribed segments
         pkgs.pipewire
         fastWtype
         pkgs.sway # swaymsg, to tell whether focus moved between segments
@@ -69,6 +137,10 @@ let
       "--add-flags"
       smartTurn
       "--add-flags"
+      speakerModel
+      "--add-flags"
+      echoModel
+      "--add-flags"
       "${config.programs.voxtype.package}/bin/voxtype-gguf-worker"
       "--add-flags"
       config.programs.voxtype.settings.parakeet.model
@@ -77,6 +149,10 @@ let
       # Ritter." through.
       "--add-flags"
       "${pkgs.scowl}/share/dict/wamerican.60"
+      "--add-flags"
+      "${config.programs.voxtype.package}/bin/voxtype-text"
+      "--add-flags"
+      "${config.xdg.configFile."voxtype/config.toml".source}"
     ]
     ++ lib.optionals osConfig.my.services.keypress-activity.enable [
       "--add-flags"
@@ -98,6 +174,42 @@ in
   };
   options.my.programs.autoDictate = {
     enable = lib.mkEnableOption "an always-on English dictation toggle in the bar";
+    settingsFile = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      default = "${config.xdg.stateHome}/auto-dictate/settings.json";
+      description = ''
+        The switches the bar's dictation menu writes and auto-dictate reads
+        while it runs: whether only segments in the user's voice count,
+        whether every segment's audio and verdict is kept in
+        ~/.local/state/auto-dictate/segments, to label for the voice profile,
+        and a description of what is being recorded to save with them,
+        whether coordinator threads are talked to, and whether their
+        replies are read aloud.
+      '';
+    };
+    voice.enable = lib.mkEnableOption ''
+      voice mode: while T3 Code shows a coordinator thread, what is said is
+      sent to it and the replies are read aloud. Needs
+      my.programs.coordinator; run t3-voice-login once
+    '';
+  };
+  options.my.programs.coordinator = {
+    enable = lib.mkEnableOption ''
+      a T3 project whose threads coordinate task threads in other projects,
+      talked to by typing or through auto-dictate's voice mode
+    '';
+    project = lib.mkOption {
+      type = lib.types.str;
+      default = "coordinator";
+      description = ''
+        The coordinator project's title in T3, which voice mode finds its
+        threads by. Its folder, ~/.local/share/<project>, gets a Claude Code
+        output style for coordinating: short spoken replies to what is said,
+        normal ones to what is typed. Add the folder to T3 as a project of
+        that title.
+      '';
+    };
   };
   config = lib.mkIf cfg.enable {
     home.packages = [
@@ -108,7 +220,11 @@ in
       pkgs.socat
       pkgs.llm-agents.pi
       #inputs.nix-ai-tools.packages.${system}.openclaw
-    ];
+    ]
+    ++ lib.optional config.my.programs.autoDictate.enable (
+      pkgs.callPackage ../../../packages/dictation-replacements { inherit replacements; }
+    )
+    ++ lib.optional voiceCfg.enable t3VoiceLogin;
 
     programs.voxtype = {
       enable = true;
@@ -126,6 +242,15 @@ in
               pkgs.oniguruma
               pkgs.sqlite
             ];
+            # TODO: voxtype applies its [text] cleanup (fillers, replacements,
+            # restarts) only inside its daemon and `voxtype transcribe`, never
+            # to given text. The patch adds `voxtype-text`, built alongside
+            # `voxtype`, which cleans one transcript per line, so auto-dictate
+            # types what the daemon would. Ours alone, not offered upstream as
+            # of 2026-12. Drop once voxtype can clean given text.
+            patches = (old.patches or [ ]) ++ [ ./voxtype-text.patch ];
+            # The suite rebuilds the whole crate for a patch that adds a bin.
+            doCheck = false;
             # The patched worker, in place of the stock one beside the binary.
             postInstall =
               assert lib.assertMsg
@@ -153,6 +278,24 @@ in
         # pipeline needs, is English-only and was tried and dropped. Fetched with
         # `voxtype setup --download --model parakeet-ultra-Q8_0.gguf`.
         parakeet.model = "parakeet-ultra-Q8_0.gguf";
+        # Cleanup for both dictation modes; auto-dictate runs it through
+        # voxtype-text. Fillers go, and numbers are formatted, by default.
+        # LARD is left off: on logged dictation it deleted words that were
+        # said ("not what I meant" -> "not what meant", "I had had").
+        text = {
+          # "Make it similar to the odd one. Make it similar to the old one."
+          # keeps the second; "Scratch that." retracts the sentence before.
+          collapse_restarts = true;
+          # auto-dictate joins segments split at a pause by transcribing
+          # them again as one.
+          repair_sentence_breaks = false;
+          # Words Parakeet hears the same wrong way every time.
+          # `dictation-replacements` suggests more.
+          replacements = {
+            "nicks" = "nix";
+            "vox type" = "voxtype";
+          };
+        };
         # The floating waveform panel duplicates what the quickshell bar
         # already draws (the level strip and the state icon in
         # modules/home/wayland/quickshell), and it cannot render anyway: this
@@ -200,9 +343,54 @@ in
       };
       Service = {
         Type = "notify";
-        ExecStart = lib.getExe autoDictate;
+        # Segments labelled the user's own English make the voice profile; see
+        # auto-dictate.py.
+        ExecStart = lib.concatStringsSep " " (
+          [
+            (lib.getExe autoDictate)
+            "--profile=%h/.local/share/auto-dictate/labelled/my-english"
+            # Kept only while the bar's switch is on.
+            "--segments=%S/auto-dictate/segments"
+            "--settings=${lib.escapeShellArg config.my.programs.autoDictate.settingsFile}"
+          ]
+          ++ lib.optionals voiceCfg.enable [
+            "--coordinator-project=${lib.escapeShellArg coordinatorCfg.project}"
+            "--tts=${kokoroVoice}"
+            # Where t3-voice-login saves it.
+            "--t3-token=%S/auto-dictate/t3-token.json"
+          ]
+        );
         Restart = "on-failure";
         RestartSec = 5;
+      };
+    };
+
+    assertions = [
+      {
+        assertion = voiceCfg.enable -> coordinatorCfg.enable;
+        message = "my.programs.autoDictate.voice talks to coordinator threads: enable my.programs.coordinator";
+      }
+    ];
+
+    xdg.dataFile = lib.optionalAttrs coordinatorCfg.enable {
+      # The coordinator project's folder: every Claude Code thread in it hands
+      # work to other threads, answering a spoken message (voice mode ends
+      # each with "[spoken]") in short spoken sentences and a typed one
+      # normally. T3 can't set an output style per thread, so a task thread
+      # launched into this folder gets the style too; its first lines tell
+      # such a thread to drop it.
+      #
+      # TODO: The style launches task threads with t3_thread_launch and waits
+      # on each in a background subagent, because T3's delegate_task refuses
+      # a local child in another project (the coordinator project holds no
+      # code), and a launched thread never wakes its launcher: only
+      # delegate_task children do. https://github.com/pingdotgg/t3code/issues/30329, still
+      # open on T3 Code 0.1.12 as of 2026-12. Drop the background wait and
+      # switch the style to delegate_task with target.projectId once T3 ships
+      # https://github.com/pingdotgg/t3code/pull/28859.
+      "${coordinatorCfg.project}/.claude/output-styles/coordinator.md".source = ./coordinator-style.md;
+      "${coordinatorCfg.project}/.claude/settings.json".text = builtins.toJSON {
+        outputStyle = "Coordinator";
       };
     };
 

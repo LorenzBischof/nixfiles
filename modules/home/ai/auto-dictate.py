@@ -1,78 +1,72 @@
-"""Always-on English dictation: type what is said in English, drop the rest.
+"""Always-on English dictation: type what the user says in English, drop the rest.
 
-Microphone -> loudness gate -> Silero VAD -> a segment per turn -> (worker)
-Parakeet -> is the text English? -> wtype, English only.
+Microphone -> loudness gate -> Silero VAD -> Smart Turn segments -> (worker)
+Parakeet -> the user's voice, close by? -> English? -> voxtype-text -> wtype.
 
-A turn ends where Smart Turn says so: after TURN_CHECK of silence it is asked,
-on the segment's audio, whether the speaker is done, which it tells from
-intonation and pace rather than the pause's length. A "no" keeps the segment
-open through hesitations ("I want to... change the bar"), up to PAUSE of
-silence, which then ends it anyway. Each segment's log line says which of the
-two ended it, with Smart Turn's probability, so the threshold can be tuned on
-the timeouts: "turn 0.91" or "timeout, turn 0.10", then the gap since the
-previous segment, which shows a turn ended too early and spoken on at once.
-A "held:" line follows with the pauses Smart Turn waited through, marked in
-the text where they fell: "Could we [1.2s 0.01] like listen to...".
+A segment ends where Smart Turn, asked after TURN_CHECK of silence, says the
+speaker is done (from intonation and pace, not the pause): then after
+TURN_HOLD more, else after PAUSE. The log says which ended it ("turn 0.91",
+"timeout, turn 0.10"), the gap since the last segment, and in a "held:" line
+the pauses Smart Turn waited through.
 
-Whether the text is English is judged from what Parakeet wrote, which is all
-there is: it writes Swiss German, or speech it can't place, in whichever of its
-25 languages comes closest. Text whose every word is in an English word list
-is typed. Text with other words is typed only if it is longer than SHORT_WORDS
-and langid says English. langid weighs letters, which takes many words: it
-scores "Daar said." and "Looks good." the same, and calls "If we lose
-confidence." Spanish at 0.98.
+A segment is typed only if
+- it is the user's voice (TitaNet, cosine to the mean of the --profile
+  segments) close to the microphone (Brouhaha's C50). Other people's Swiss
+  German comes out of Parakeet as fluent English, and they reach the
+  microphone louder than the user dictates, so neither text nor loudness
+  tells them apart. With the bar's "voiceProfile" off only C50 decides;
+- Parakeet is sure of it (MIN_TOP, MIN_THIRD), from the per-word confidence
+  our patch to voxtype's worker sends;
+- it is English: every word in WORDS, or more than SHORT_WORDS and langid
+  says so (langid weighs letters, which takes many words);
+- no other app records the microphone (a call, voxtype's own dictation).
+A lone word other than LONE_WORDS is held and judged with what follows.
 
-Every transcript is logged with Parakeet's confidence in each word (our patch
-to voxtype's worker sends it), dropped ones and single words included, to see
-whether that alone would tell its guesses at Swiss German apart from English.
-It decides nothing yet.
+Only typed text, the user's English, is logged as it is, for
+dictation-replacements; any other as digest(). A live segment not typed gets
+a notification saying why.
 
-A segment that follows a typed one closely, into the same window, continues
-its utterance: the utterance's audio is transcribed again as one, and what was
-typed is corrected to that, backspacing only from where the two differ. So
-"Hello there. " followed by "how are you" ends up "Hello there, how are you? "
-rather than with a full stop in the middle. Only the part not yet final is
-transcribed again: once two passes in a row agree on the words up to a
-sentence end, that text is final and its audio is dropped, so a long utterance
-costs no more per segment than a short one. The segment alone still decides
-whether it is English; one that isn't, or that another app records, ends the
-utterance, while noise and lone words are skipped without ending it.
+A segment that follows a typed one within CONTINUE, into the same window with
+no key pressed in between (--keypresses), continues its utterance: the audio
+not yet final is transcribed again and the screen corrected, backspacing only
+from where the two differ. Words two passes agree on up to a sentence end are
+final and their audio is dropped. Cleanup (voxtype-text with voxtype's config:
+fillers, replacements, "scratch that") runs on the whole utterance after it is
+judged. A closing "send it" presses Enter.
 
-A lone word other than LONE_WORDS is held rather than dropped: a segment that
-follows it within CONTINUE, with no key pressed in between, is transcribed and
-judged with it in front, so "Okay." then "let's see if this works" is typed as
-one sentence, and "Okay." then "das funktioniert" is dropped as one.
-Backspacing assumes nothing was typed into that window in between. With
---keypresses, a token the keypress-activity service changes whenever a
-physical key is pressed, a press in between starts a new utterance, and a
-segment up to CONTINUE_WATCHED later continues it. Without, only CONTINUE
-keeps that unlikely.
+Parakeet runs in voxtype's GGUF worker, loaded once: `voxtype transcribe`
+would load the model for every segment. A worker thread transcribes while
+capture carries on.
 
-Parakeet runs in voxtype's own GGUF worker, started once and kept: `voxtype
-transcribe` would load the model for every segment, 0.3 s of a 0.4 s call.
+--segments keeps each segment's audio and a JSON note, for labelling, while
+the bar's "keepSegments" is on; files older than KEEP_DAYS are deleted.
 
-Capture carries on while a segment is transcribed: segments go on a queue that
-a worker thread drains. It runs on battery too, but unplugging the charger
-while it listens stops it, with a clean exit, which its unit does not restart:
-plugging back in does not start it again, the toggle does.
+--coordinator-project talks to that T3 project's threads rather than
+dictating into them: see Voice. With --file, --coordinator-thread names the
+thread and --dry-run logs what would be read aloud.
 
-A segment is dropped rather than typed while any other app records the
-microphone: a call, or voxtype's own dictation, which is typing it already.
+The bar's switches (SWITCHES) are read from --settings each time one is used.
+It runs as a Type=notify user unit whose status, shown in the bar, is
+"listening", "recording" or "speaking". Unplugging the charger stops it.
 
-It runs as a Type=notify systemd user unit, and tells systemd it is ready
-once the microphone is open. Its state is the unit's status text, which the
-bar shows: "listening", or "recording" while a segment is open. The capture
-loop reads every IDLE_POLL while idle, so "recording" arrives up to that late.
+Usage: auto-dictate VAD_ONNX TURN_ONNX SPEAKER_ONNX ECHO_ONNX GGUF_WORKER
+                    MODEL WORDS VOXTYPE_TEXT VOXTYPE_CONFIG [--file WAV]
+                    [--dry-run] [--keypresses FILE] [--segments DIR]
+                    [--profile DIR] [--coordinator-project NAME
+                    --tts DIR --t3-token FILE] [--coordinator-thread ID]
+                    [--settings FILE]
 
-Usage: auto-dictate VAD_ONNX TURN_ONNX GGUF_WORKER MODEL WORDS [--file WAV] [--dry-run]
-
-MODEL is a file name in voxtype's model directory, as in its config. WORDS is
-an English word list, one word per line.
+SPEAKER_ONNX is TitaNet-small as sherpa-onnx exports it, ECHO_ONNX Brouhaha
+exported by brouhaha-export.py. MODEL is a file name in voxtype's model
+directory, WORDS an English word list, one word per line.
 """
 
 import argparse
+import concurrent.futures
 import fcntl
+import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -83,12 +77,15 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import wave
 from pathlib import Path
 
 import langid.langid
 import numpy as np
 import onnxruntime as ort
+import sherpa_onnx
 
 RATE = 16000
 FRAME = 512  # 32 ms, the only size Silero takes at 16 kHz
@@ -102,15 +99,25 @@ def frames(seconds):
 START = 0.5  # speech probability that opens a segment
 STOP = 0.35  # below this a frame counts as silence
 TURN_CHECK = frames(0.2)  # silence after which Smart Turn is asked, as Pipecat does
-TURN_DONE = 0.5  # Smart Turn's probability that ends the segment there
+TURN_DONE = 0.5  # Smart Turn's probability that ends the segment...
+# ...once the silence lasts this much longer. Ending at once, at 0.2 s, cut
+# turns short that went on right after, as LiveKit's 0.5 s minimum avoids.
+TURN_HOLD = frames(1)
 TURN_SECONDS = 8  # the audio Smart Turn takes, the turn's last 8 s
 # Silence that ends a segment when Smart Turn says the speaker isn't done.
-# A plain 0.5 s here cut "Could we -" and "Like" off mid-sentence.
-PAUSE = frames(1.5)
+# A plain 0.5 s here cut "Could we -" and "Like" off mid-sentence; 1.5 s
+# still felt rushed. TURN_HOLD past that.
+PAUSE = frames(2.5)
 MIN_SPEECH = frames(0.4)  # shorter segments are noise
 MAX_SEGMENT = frames(30)
 PREROLL = frames(0.5)  # audio kept from before the VAD fired
 GATE = 10  # dB over the noise floor that wakes the VAD
+
+# A message to the thread the last went to, whose speech started within this
+# of the last's end, restarts the turn the last started rather than steering
+# it: a turn ended too early, so the agent answers both together, before it
+# has done much. Later, what it has done is kept and the message steers.
+RESTART = frames(5)
 
 CONTINUE = frames(3)  # a gap up to this after a typed segment continues it...
 CONTINUE_WATCHED = frames(10)  # ...or this, when keypresses tell typing apart
@@ -121,20 +128,111 @@ SENTENCE_END = (".", "?", "!")
 IDLE_POLL = 0.5  # seconds between reads, and charger checks, while idle...
 ACTIVE_POLL = 0.05  # ...while a segment is open
 
-# The 25 Parakeet writes. Fewer would force its other output onto one of them:
-# out of en/de/fr/it, Norwegian-looking text came out English at 0.999. More
-# only add languages that short English can be mistaken for.
+# The 25 Parakeet writes: with fewer, its other output is forced onto one of
+# them (Norwegian-looking text came out English at 0.999 among en/de/fr/it).
 LANGUAGES = (
     "bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk".split()
 )
 MIN_CONFIDENCE = 0.8
 MIN_WORDS = 2  # a single word is too easily misheard as English...
-# ...except these, typed alone; replies to an agent's question. Parakeet's
-# confidence can't stand in for this list: it gave "Schweizerdeutsche." 0.95
-# and "Конфиденс." 0.94, as high as the English words it was given.
+# ...except these, replies to an agent's question. Parakeet's confidence can't
+# stand in for the list: it is as sure of a lone foreign word as of English.
 LONE_WORDS = {"yes", "no", "okay", "ok", "continue"}
+# "Send it" closing a sentence or clause, and not itself a question.
+SEND = re.compile(r"(?:^|(?<=[.!?,;]))\s*send it[.!]?\s*$", re.IGNORECASE)
+# Said alone in a coordinator thread: sends nothing, and the next message
+# starts a fresh session, as T3's /clear (which its API never sees) does.
+CLEAR = re.compile(r"^\s*(?:/clear|slash clear|clear (?:the )?context)[.!]?\s*$", re.IGNORECASE)
+# Parakeet's confidence in each word (its least sure token) tells what it
+# heard from what it guessed. A guess is fluent but sure of nothing ("Fine to
+# the lamp it." at 0.92 to 0.97), or has one unsure word a mean would hide.
+# So a segment needs a word of MIN_TOP and its least sure third at MIN_THIRD;
+# a third, not the minimum, so one misheard name in a long sentence passes.
+# Commands (SEND, CLEAR, playback) skip both: said alone, Parakeet is less
+# sure of them. Measured on the journal 2026-12-03..08 with little margin
+# either way (the log rounds to two places): re-measure on the journal.
+MIN_TOP = 0.955
+MIN_THIRD = 0.865
 SHORT_WORDS = 3  # up to this many, every word has to be in the word list
 WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")  # letters, with "don't" as one word
+
+# The user's voice, close by. On one evening (2026-12-08) of the user's
+# English and others' Swiss German in the same room, voice 0.5 passed every
+# real word of the user's and 4% of the others', none of which the text rules
+# typed; short segments have the least margin. C50 put the user at 13 dB and
+# up, others around 5. Re-measure on other days, distances and voices.
+PROFILE_SECONDS = 3  # the user's segments this long or more make the profile
+MIN_VOICE = 0.5  # cosine to the profile
+MIN_C50 = 12  # dB
+ECHO_SECONDS = 6  # Brouhaha's training window; shorter audio is tiled up to it
+# Threads for each, run at once while Parakeet transcribes on the GPU: 4 was
+# fastest on battery (2026-12-09), the echo of a 1.3 s segment in 21 ms.
+CHECK_THREADS = 4
+
+KEEP_DAYS = 14  # kept segments older than this are deleted
+
+# Voice mode, see Voice.
+T3_URL = "http://127.0.0.1:3773/mcp"
+T3_APP_ID = "com.t3tools.T3Code"
+# Kokoro v1.0's speaker that reads replies: 3 is af_heart.
+VOICE_ID = 3
+# Speech that cuts the reply being read off: any voice, since echo
+# cancellation keeps the reply's own out (2026-12-09: none of a 12 s reply
+# got through).
+BARGE_IN = frames(0.6)
+POLL_RUNNING = 0.3  # seconds between reads of the thread while it works...
+POLL_IDLE = 2.0  # ...and otherwise, for what a finished background task adds
+# While the agent runs a turn and nothing is read aloud, a soft hum says it
+# is on it: WORKING_HZ and its octave at a third, swelling between 30% and
+# 100% of WORKING_LEVEL every WORKING_SWELL seconds. Chosen by ear 2026-12-10.
+WORKING_HZ = 220
+WORKING_SWELL = 2.0  # whole cycles of both tones, so the loop is seamless
+WORKING_LEVEL = 0.07
+WORKING_DELAY = 0.5  # silence first, so the hum never lands on the sent chime
+WORKING_FADE = 0.3  # in at the start; out over one piece, 0.1 s, at the end
+# The sent chime falling: a message failed to send, or in a coordinator
+# thread the user's speech, close by, was skipped (unsure, too short, not
+# English). Speech skipped as another voice or far off gets nothing: mostly
+# others and the room.
+WARN_NOTES = (880, 587)
+# "Clear context": three notes falling, the last lower than any other cue's.
+CLEAR_NOTES = (784, 587, 392)
+HEARD_WORDS = 12  # words of a cut-off reply quoted in the next message
+# The last line of every message voice mode sends. It tells the coordinator
+# a message was spoken rather than typed, which T3's own note doesn't: that
+# says only that it came through T3's tools, as messages other threads send
+# do too. Only replies to a message with it are read aloud.
+SPOKEN = "[spoken]"
+# A segment that cut the reading off but turns out not to be the user
+# speaking to it (another voice, noise, or only this) lets the reading go on
+# from the sentence it cut, as LiveKit resumes a false interruption.
+BACKCHANNEL = re.compile(
+    r"^\s*(?:m+-?h+m*|h+m+|mm+|uh-huh|yeah|yep|right|okay|ok|sure|got it|i see|ah|oh)[.!,]?\s*$",
+    re.IGNORECASE,
+)
+HELD_MAX = 40  # seconds a cut-off reading waits to be resumed before it is dropped
+# Said alone in a coordinator thread, these act on the reading rather than
+# being sent: stop it, read the last reply again, or read slower or faster.
+STOP_READING = re.compile(
+    r"^\s*(?:stop|quiet|be quiet|shush|stop (?:talking|reading))[.!]?\s*$", re.IGNORECASE
+)
+REPEAT = re.compile(
+    r"^\s*(?:repeat(?: that| it)?|say (?:that|it) again|come again|what did you say)[.!?]?\s*$",
+    re.IGNORECASE,
+)
+SLOWER = re.compile(
+    r"^\s*(?:slower|slow down|(?:speak|talk|read) (?:more )?slow(?:er|ly))[.!]?\s*$", re.IGNORECASE
+)
+FASTER = re.compile(r"^\s*(?:faster|speed up|(?:speak|talk|read) faster)[.!]?\s*$", re.IGNORECASE)
+PLAYBACK = (STOP_READING, REPEAT, SLOWER, FASTER)
+PACE_STEP = 1.15  # how much one "slower" or "faster" changes the pace...
+PACE_RANGE = (0.6, 1.8)  # ...within this
+PACE_FILE = (
+    Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "auto-dictate/pace"
+)
+# Silence played first to a Bluetooth sink, which wakes from suspend only
+# once audio comes and so lost a reply's first words (2026-12-10).
+BLUETOOTH_LEAD = 0.5
 
 NODE_NAME = "auto-dictate"
 # Services that hold the microphone all the time without anyone talking to
@@ -144,12 +242,23 @@ IGNORED_UNITS = ("numen.service",)
 p = argparse.ArgumentParser()
 p.add_argument("vad")
 p.add_argument("turn")
+p.add_argument("speaker")
+p.add_argument("echo")
 p.add_argument("worker")
 p.add_argument("model")
 p.add_argument("words")
+p.add_argument("voxtype_text")
+p.add_argument("voxtype_config")
 p.add_argument("--file", help="read a 16 kHz mono WAV instead of the microphone")
 p.add_argument("--dry-run", action="store_true", help="log instead of typing")
 p.add_argument("--keypresses", help="token that changes when a key is pressed")
+p.add_argument("--segments", help="directory to keep each segment's audio in")
+p.add_argument("--profile", help="directory of the user's segments, for their voice")
+p.add_argument("--coordinator-project", help="T3 project whose threads are talked to")
+p.add_argument("--tts", help="directory of the Kokoro model that reads replies")
+p.add_argument("--t3-token", help="file t3-voice-login saved the T3 login in")
+p.add_argument("--coordinator-thread", help="with --file: T3 thread to send each segment to")
+p.add_argument("--settings", help="JSON file of the bar's switches")
 args = p.parse_args()
 if args.keypresses:
     CONTINUE = CONTINUE_WATCHED
@@ -159,7 +268,56 @@ def log(*a):
     print(*a, file=sys.stderr, flush=True)
 
 
+def digest(text):
+    """What the log says in place of a text: a hash, to find a known text by."""
+    return "#" + hashlib.sha256(text.strip().encode()).hexdigest()[:12]
+
+
+# The bar's settings and what each is when the file doesn't say.
+SWITCHES = {
+    "autoSend": True,
+    "readAloud": True,
+    "soundCues": True,
+    "voiceProfile": True,
+    "keepSegments": False,
+    "segmentDescription": "",
+}
+
+
+class Settings:
+    """The bar's switches, from --settings: read again only when the file
+    changes, so asking on every sentence costs a stat."""
+
+    def __init__(self, path):
+        self.path = path
+        self.mtime = None
+        self.values = {}
+
+    def __getitem__(self, key):
+        """The setting's value; anything unreadable leaves its default."""
+        default = SWITCHES[key]
+        if not self.path:
+            return default
+        try:
+            mtime = os.stat(self.path).st_mtime_ns
+            if mtime != self.mtime:
+                self.mtime = mtime  # a bad file is told of once, not per read
+                with open(self.path) as f:
+                    values = json.load(f)
+                self.values = values if isinstance(values, dict) else {}
+                log(f"settings: {self.values}")
+        except FileNotFoundError:
+            self.mtime, self.values = None, {}
+        except (OSError, ValueError) as e:
+            log(f"settings unreadable, keeping the last: {e}")
+        value = self.values.get(key, default)
+        return value if type(value) is type(default) else default
+
+
+settings = Settings(args.settings)
 state = None
+recording = speaking = False
+status_lock = threading.Lock()
 
 
 def notify(message):
@@ -174,24 +332,35 @@ def notify(message):
         s.sendall(message.encode())
 
 
-def emit(new):
-    """Report the state as the unit's status; the first one also means ready."""
-    global state
-    if new != state:
-        state = new
-        notify(f"READY=1\nSTATUS={state}")
+def emit(new=None):
+    """Report the state as the unit's status; the first one also means ready.
+    The capture loop says "listening" or "recording"; while a reply is read
+    aloud, the status says "speaking" unless it is recording."""
+    global state, recording
+    with status_lock:
+        if new is not None:
+            recording = new == "recording"
+        current = "recording" if recording else "speaking" if speaking else "listening"
+        if current != state:
+            state = current
+            notify(f"READY=1\nSTATUS={state}")
+
+
+def set_speaking(on):
+    global speaking
+    with status_lock:
+        speaking = on
+    if state is not None:  # not before the microphone is open
+        emit()
 
 
 def on_mains():
     """Whether a mains supply is online; a machine without one counts as yes."""
     supplies = [
-        s
-        for s in Path("/sys/class/power_supply").glob("*")
+        s for s in Path("/sys/class/power_supply").glob("*")
         if (s / "type").read_text().strip() == "Mains"
     ]
-    return not supplies or any(
-        (s / "online").read_text().strip() == "1" for s in supplies
-    )
+    return not supplies or any((s / "online").read_text().strip() == "1" for s in supplies)
 
 
 def systemd_unit(pid):
@@ -201,6 +370,15 @@ def systemd_unit(pid):
         return ""
 
 
+def pw_dump():
+    """PipeWire's objects, or none if it can't be asked."""
+    try:
+        out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout
+        return json.loads(out)
+    except (ValueError, subprocess.SubprocessError):
+        return []
+
+
 def other_recorder():
     """Name of another app recording from a microphone, if one is.
 
@@ -208,25 +386,55 @@ def other_recorder():
     through arecord, which shows up as ".aplay-wrapped"), but its client
     carries the process id, and that process's cgroup names its unit.
     """
-    try:
-        objects = json.loads(
-            subprocess.run(
-                ["pw-dump"], capture_output=True, text=True, timeout=5
-            ).stdout
-        )
-    except (ValueError, subprocess.SubprocessError):
-        return None
-    props = {o["id"]: (o.get("info") or {}).get("props") or {} for o in objects}
+    props = {o["id"]: (o.get("info") or {}).get("props") or {} for o in pw_dump()}
     for node in props.values():
         if node.get("media.class") != "Stream/Input/Audio":
             continue
         if node.get("node.name") == NODE_NAME:
+            continue
+        # A filter's capture half (echo-cancel, a filter-chain) records only
+        # for whoever reads its source, auto-dictate included.
+        if node.get("node.link-group"):
             continue
         client = props.get(node.get("client.id"), {})
         if systemd_unit(client.get("application.process.id")) in IGNORED_UNITS:
             continue
         return node.get("application.name") or node.get("node.name") or "another app"
     return None
+
+
+def microphone():
+    """The microphone auto-dictate hears, behind any filter (echo-cancel, the
+    Bluetooth bridge), as its device and port, and its gain in dB."""
+    info = {o["id"]: o.get("info") or {} for o in pw_dump()}
+    props = {i: o.get("props") or {} for i, o in info.items()}
+    # Links: each node to the node feeding it.
+    feeds = {i["input-node-id"]: i.get("output-node-id") for i in info.values() if "input-node-id" in i}
+    # Filters: the capture half of each, by link group.
+    groups = {
+        p["node.link-group"]: i
+        for i, p in props.items()
+        if "node.link-group" in p and str(p.get("media.class")).startswith("Stream/Input")
+    }
+    node = next((i for i, p in props.items() if p.get("node.name") == NODE_NAME), None)
+    source = None
+    for _ in range(4):  # a filter's source is fed by its capture half
+        if (source := feeds.get(node)) is None:
+            break
+        node = groups.get(props[source].get("node.link-group"))
+        if node is None:
+            break
+    if source is None:
+        return {}
+    p = props[source]
+    routes = (info.get(p.get("device.id"), {}).get("params") or {}).get("Route") or []
+    port = next((r.get("name") for r in routes if r.get("direction") == "Input"), None)
+    volume = ((info[source].get("params") or {}).get("Props") or [{}])[0]
+    level = max(volume.get("channelVolumes") or [1.0])  # linear amplitude
+    return {
+        "microphone": f"{p.get('node.description')} ({port})" if port else p.get("node.description"),
+        "gain_db": round(20 * math.log10(level), 1) if level > 0 else None,
+    }
 
 
 class Parakeet:
@@ -252,12 +460,19 @@ class Parakeet:
         if self.proc.stdout.readline().strip() != b"READY":
             raise RuntimeError("the GGUF worker did not start")
 
-    def __call__(self, audio):
+    def send(self, audio):
+        """Start transcribing; receive() waits for it, so work can go between."""
         if self.proc is None or self.proc.poll() is not None:
             self.start()
         x = (audio / np.float32(32768)).astype("<f4")
         self.proc.stdin.write(struct.pack("<I", len(x)) + x.tobytes())
         self.proc.stdin.flush()
+
+    def __call__(self, audio):
+        self.send(audio)
+        return self.receive()
+
+    def receive(self):
         reply = json.loads(self.proc.stdout.readline() or b"{}")
         if not reply.get("ok"):
             log(f"transcription failed: {reply.get('error', 'worker exited')}")
@@ -266,8 +481,69 @@ class Parakeet:
         return reply["text"].strip(), reply.get("words", [])
 
 
-def focused_window():
-    """Sway's focused container, or None if it can't be told."""
+class Listener:
+    """Who spoke: how much like the user (None without a profile), and how
+    close to the microphone, as C50 in dB."""
+
+    def __init__(self):
+        config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=args.speaker, num_threads=CHECK_THREADS, provider="cpu"
+        )
+        self.speaker = sherpa_onnx.SpeakerEmbeddingExtractor(config)
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = CHECK_THREADS
+        self.echo = ort.InferenceSession(
+            args.echo, options, providers=["CPUExecutionProvider"]
+        )
+        self.pool = concurrent.futures.ThreadPoolExecutor(1)
+        self.profile = None
+        if not args.profile:
+            return
+        voices = []
+        for path in sorted(Path(args.profile).glob("*.wav")):
+            with wave.open(str(path)) as w:
+                audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+            if len(audio) >= PROFILE_SECONDS * RATE:
+                voices.append(self.voice(audio))
+        if voices:
+            self.profile = self.unit(np.mean(voices, axis=0))
+        log(f"voice profile from {len(voices)} segments in {args.profile}")
+
+    @staticmethod
+    def unit(x):
+        return x / (np.linalg.norm(x) or 1)
+
+    def voice(self, audio):
+        stream = self.speaker.create_stream()
+        stream.accept_waveform(RATE, (audio / np.float32(32768)).astype(np.float32))
+        stream.input_finished()
+        return self.unit(np.asarray(self.speaker.compute(stream), dtype=np.float32))
+
+    def c50(self, audio):
+        """C50 over the frames Brouhaha takes for speech, the median."""
+        x = (audio / np.float32(32768)).astype(np.float32)
+        n = len(x)
+        x = np.tile(x, -(-ECHO_SECONDS * RATE // n))  # whole copies, at least 6 s
+        frames = self.echo.run(None, {"audio": x[None, None]})[0][0]
+        frames = frames[: max(1, len(frames) * n // len(x))]  # the first copy
+        speech = frames[:, 0] > 0.5
+        if speech.sum() < 3:
+            speech = frames[:, 0] >= np.percentile(frames[:, 0], 70)
+        return float(np.median(frames[speech, 2]))
+
+    def __call__(self, audio):
+        # The two at once: each takes up to Parakeet's time on a long segment.
+        c50 = self.pool.submit(self.c50, audio)
+        similar = None
+        if self.profile is not None:
+            similar = float(self.voice(audio) @ self.profile)
+        return similar, c50.result()
+
+
+def sway_nodes():
+    """Every container in sway's tree, or none if it can't be told: nodes
+    with "id", "focused", "app_id" (Wayland) or "window_properties"
+    (XWayland), and "name"."""
     try:
         node = json.loads(
             subprocess.run(
@@ -275,14 +551,13 @@ def focused_window():
             ).stdout
         )
     except (ValueError, subprocess.SubprocessError):
-        return None
-    stack = [node]
+        return []
+    nodes, stack = [], [node]
     while stack:
         node = stack.pop()
-        if node.get("focused"):
-            return node.get("id")
+        nodes.append(node)
         stack += node.get("nodes", []) + node.get("floating_nodes", [])
-    return None
+    return nodes
 
 
 def keypresses():
@@ -293,6 +568,83 @@ def keypresses():
         return None
 
 
+def notify_segment(title, text):
+    """A notification with the verdict and why as its title, the text below."""
+    if args.file:
+        return
+    try:
+        subprocess.run(
+            ["notify-send", "--app-name=auto-dictate", "--urgency=low", title, text],
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+expired = 0.0  # when kept segments were last expired
+
+
+def keep_segment(audio, note):
+    """Keep a segment's audio and its note while the bar's switch says so,
+    and expire old ones hourly either way."""
+    global expired
+    if not args.segments or args.file:
+        return
+    directory = Path(args.segments)
+    now = time.time()
+    try:
+        if now - expired >= 3600 and directory.is_dir():
+            expired = now
+            for f in directory.iterdir():
+                if f.stat().st_mtime < now - KEEP_DAYS * 86400:
+                    f.unlink()
+        if not settings["keepSegments"]:
+            return
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stem = time.strftime("%Y-%m-%dT%H-%M-%S", time.localtime(now))
+        stem += f".{int(now * 1000) % 1000:03d}"
+        with wave.open(str(directory / f"{stem}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes(audio.astype(np.int16).tobytes())
+        note = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now))} | note
+        if description := settings["segmentDescription"].strip():
+            note["description"] = description
+        note |= microphone()
+        (directory / f"{stem}.json").write_text(json.dumps(note, ensure_ascii=False) + "\n")
+    except Exception as e:  # in judge()'s finally: must not lose the segment
+        log(f"  segment not kept: {e}")
+
+
+cleanup = None  # voxtype-text, started on first use and again if it dies
+
+
+def clean(text):
+    """The text as voxtype's daemon would type it."""
+    global cleanup
+    if cleanup is None or cleanup.poll() is not None:
+        cleanup = subprocess.Popen(
+            [args.voxtype_text, args.voxtype_config],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+    # One line per transcript, so no newline may reach it.
+    cleanup.stdin.write(text.replace("\n", " ") + "\n")
+    cleanup.stdin.flush()
+    line = cleanup.stdout.readline()
+    if not line:
+        raise RuntimeError("voxtype-text exited")
+    return line.rstrip("\n")
+
+
+def send_it(text):
+    """The text without a closing "send it", and whether it had one."""
+    m = SEND.search(text)
+    return (text[: m.start()].rstrip(" ,;"), True) if m else (text, False)
+
+
 def type_text(old, new):
     """Turn the typed `old` into `new`, backspacing from where they differ."""
     keep = len(os.path.commonprefix([old, new]))
@@ -300,9 +652,795 @@ def type_text(old, new):
     if args.dry_run or (not erase and not add):
         return
     keys = ["-k", "BackSpace"] * erase
-    subprocess.run(
-        ["wtype", *keys, "--", add] if add else ["wtype", *keys], check=False
+    subprocess.run(["wtype", *keys, "--", add] if add else ["wtype", *keys])
+
+
+def press_enter():
+    if not args.dry_run:
+        subprocess.run(["wtype", "-k", "Return"])
+
+
+class T3Error(Exception):
+    pass
+
+
+class T3:
+    """T3 Code's MCP endpoint, logged in with the token t3-voice-login saved.
+    The token lasts 30 days, and T3 offers no refresh."""
+
+    def __init__(self, token_file):
+        self.token_file = Path(token_file)
+        self.session = None
+        self.ids = 0
+        self.lock = threading.Lock()
+
+    def post(self, message):
+        try:
+            token = json.loads(self.token_file.read_text())["access_token"]
+        except (OSError, ValueError, KeyError):
+            raise T3Error("no T3 login: run t3-voice-login")
+        headers = {
+            "authorization": f"Bearer {token}",
+            "content-type": "application/json",
+            "accept": "application/json, text/event-stream",
+            "mcp-protocol-version": "2025-06-18",
+        }
+        if self.session:
+            headers["mcp-session-id"] = self.session
+        request = urllib.request.Request(T3_URL, json.dumps(message).encode(), headers)
+        try:
+            with urllib.request.urlopen(request, timeout=10) as r:
+                self.session = r.headers.get("mcp-session-id") or self.session
+                return r.read().decode(), r.headers.get("content-type", "")
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise T3Error("the T3 login expired: run t3-voice-login")
+            if self.session and e.code in (400, 404):
+                self.session = None  # T3 restarted: start a new session
+            raise T3Error(f"T3 answered {e.code}")
+        except OSError as e:
+            raise T3Error(f"T3 unreachable: {e}")
+
+    def rpc(self, method, params=None, notification=False):
+        self.ids += 1
+        message = {"jsonrpc": "2.0", "method": method}
+        if not notification:
+            message["id"] = self.ids
+        if params is not None:
+            message["params"] = params
+        body, content_type = self.post(message)
+        if notification or not body.strip():
+            return None
+        reply = None
+        if "event-stream" in content_type:
+            for line in body.splitlines():
+                if line.startswith("data:"):
+                    data = json.loads(line[5:])
+                    if data.get("id") == self.ids:
+                        reply = data
+        else:
+            reply = json.loads(body)
+        if reply is None:
+            raise T3Error(f"no reply to {method}")
+        if "error" in reply:
+            raise T3Error(reply["error"].get("message", "error"))
+        return reply["result"]
+
+    def call(self, tool, arguments):
+        with self.lock:
+            for attempt in (1, 2):
+                try:
+                    if self.session is None:
+                        self.rpc("initialize", {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {},
+                            "clientInfo": {"name": "auto-dictate", "version": "1"},
+                        })
+                        self.rpc("notifications/initialized", notification=True)
+                    result = self.rpc("tools/call", {"name": tool, "arguments": arguments})
+                    break
+                except T3Error:
+                    if self.session is not None or attempt == 2:
+                        raise
+        if result.get("structuredContent") is not None:
+            data = result["structuredContent"]
+        else:
+            text = result["content"][0]["text"]
+            try:
+                data = json.loads(text)
+            except ValueError:
+                raise T3Error(text[:200])
+        if result.get("isError") or data.get("_tag") == "OrchestratorMcpFailure":
+            raise T3Error(data.get("message", "failed"))
+        return data
+
+
+def speakable(text):
+    """The text as it should sound: Markdown taken out, code and tables left
+    to the screen. The voice output style asks for none of it, but a reply
+    may still carry some. A streaming reply's text is final up to the first
+    markup still open (OPEN_MARKUP), so speak() reads only that far."""
+    text = re.sub(r"```.*?(?:```|$)", " ", text, flags=re.S)
+    text = "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("|")
     )
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"https?://\S+", "a link", text)
+    text = re.sub(r"`([^`]*)`", r"\1", text)
+    text = re.sub(r"^\s*(?:#+|[-*+]|\d+\.)\s+", "", text, flags=re.M)
+    text = re.sub(r"(\*\*|\*)(\S(?:.*?\S)?)\1", r"\2", text)
+    text = re.sub(r"(?<!\w)(__|_)(\S(?:.*?\S)?)\1(?!\w)", r"\2", text)  # not snake_case
+    return re.sub(r"\s+", " ", text).strip()
+
+
+# What speakable() leaves of markup not closed yet, as a link or emphasis
+# streaming in: the text from there on may still change.
+OPEN_MARKUP = re.compile(r"\*|`|\[|(?<!\w)_")
+
+
+SENTENCE = re.compile(r"(?<=[.!?])\s+")
+# A reply's first sentence this long is read a clause at a time, so the
+# reading starts sooner: 0.6 s rather than 3.0 s on 25 words (2026-12-10).
+FIRST_SPLIT_WORDS = 10
+CLAUSE = re.compile(r"(?<=[,;:])\s+")
+
+
+def lead_seconds():
+    """The silence to play first: BLUETOOTH_LEAD if the default sink is a
+    Bluetooth one."""
+    try:
+        out = subprocess.run(
+            ["pw-metadata", "0", "default.audio.sink"],
+            capture_output=True, text=True, timeout=1,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    return BLUETOOTH_LEAD if '"name":"bluez_' in out.replace(" ", "") else 0
+
+
+class Speaker:
+    """Reads text aloud with Kokoro, a sentence at a time, and can be cut off
+    knowing how much was heard. On 6 threads Kokoro makes a sentence in a
+    third of its playing time, so only a reply's first sentence waits on it."""
+
+    def __init__(self, model_dir):
+        self.model_dir = Path(model_dir)
+        self.tts = None
+        self.queue = queue.Queue()
+        self.lock = threading.Lock()
+        self.generation = 0  # bumped by stop(), which drops what is queued
+        self.player = None  # pw-play, while a reply is read
+        self.started = None  # when the player was given its first audio
+        self.played = []  # (sentence, seconds) written to the player, in order
+        self.cut = None  # what was heard of the last reply cut off
+        # Whether stop() dropped a reply before any of it was heard, as one
+        # that came while the user spoke, which their message then stops.
+        self.missed = False
+        self.held = None  # (since, sentences) cut off by a barge-in, to resume
+        self.making = None  # the sentence taken from the queue, not yet played
+        try:
+            self.pace = float(PACE_FILE.read_text())
+        except (OSError, ValueError):
+            # Kokoro's own pace read slow; 1.1 still did (2026-12-10).
+            self.pace = 1.21
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def load(self):
+        kokoro = sherpa_onnx.OfflineTtsKokoroModelConfig(
+            model=str(self.model_dir / "model.onnx"),
+            voices=str(self.model_dir / "voices.bin"),
+            tokens=str(self.model_dir / "tokens.txt"),
+            data_dir=str(self.model_dir / "espeak-ng-data"),
+            lexicon=str(self.model_dir / "lexicon-us-en.txt"),
+        )
+        # 8 threads is only 0.1 s faster on a short sentence; 6 leaves the
+        # capture loop room to hear a barge-in while a reply is made.
+        config = sherpa_onnx.OfflineTtsConfig(
+            model=sherpa_onnx.OfflineTtsModelConfig(kokoro=kokoro, num_threads=6, provider="cpu")
+        )
+        self.tts = sherpa_onnx.OfflineTts(config)
+
+    def say(self, text):
+        if not settings["readAloud"]:
+            return
+        with self.lock:
+            generation = self.generation
+            idle = self.player is None and self.making is None and self.queue.empty()
+            for sentence in SENTENCE.split(text):
+                if not sentence.strip():
+                    continue
+                if self.held is not None:  # read once resumed, after the rest
+                    self.held[1].append(sentence.strip())
+                elif idle:
+                    idle = False
+                    # Nothing is playing, so this sentence keeps the reply
+                    # silent until it is made: a long one goes a clause at
+                    # a time, the rest being made while the first plays.
+                    long = len(sentence.split()) >= FIRST_SPLIT_WORDS
+                    for part in CLAUSE.split(sentence.strip()) if long else [sentence.strip()]:
+                        self.queue.put((generation, part))
+                else:
+                    self.queue.put((generation, sentence.strip()))
+
+    @property
+    def busy(self):
+        with self.lock:
+            return self.player is not None or not self.queue.empty()
+
+    def heard(self, elapsed):
+        """The words played in `elapsed` seconds, the last sentence's in
+        proportion to its time played."""
+        words = []
+        for sentence, seconds in self.played:
+            part = sentence.split()
+            if elapsed < seconds:
+                words += part[: int(len(part) * elapsed / seconds)]
+                break
+            words += part
+            elapsed -= seconds
+        return " ".join(words[-HEARD_WORDS:])
+
+    def position(self):
+        """What was heard so far, if a reply is being played; with the lock held."""
+        if self.player is None:
+            return None
+        elapsed = time.monotonic() - self.started
+        return self.heard(elapsed) if elapsed < self.length() else None
+
+    def length(self):
+        """Seconds of audio written to the player; with the lock held."""
+        return sum(seconds for _, seconds in self.played)
+
+    def hearing(self):
+        """What was heard so far of the reply being played, or None."""
+        with self.lock:
+            return self.position()
+
+    def unheard(self):
+        """The sentences played or playing but not yet finished; with the
+        lock held."""
+        if self.player is None:
+            return []
+        elapsed = time.monotonic() - self.started
+        for i, (_, seconds) in enumerate(self.played):
+            if elapsed < seconds:
+                return [sentence for sentence, _ in self.played[i:] if sentence]
+            elapsed -= seconds
+        return []
+
+    def hold(self):
+        """Cut the reading off for speech that may not be meant for it, and
+        keep the rest, from the sentence cut, for resume(); stop() drops it.
+        Returns what was heard."""
+        with self.lock:
+            heard = self.position()
+            # Cut off again before the last was settled: keep both.
+            rest = (self.held[1] if self.held else []) + self.unheard()
+            if self.making is not None:
+                rest.append(self.making)
+            while not self.queue.empty():
+                rest.append(self.queue.get_nowait()[1])
+            self.generation += 1
+            if self.player is not None:
+                self.close(kill=True)
+            if heard is not None:
+                self.cut = heard
+            self.held = (time.monotonic(), rest)
+        return heard
+
+    def resume(self):
+        """Read on from where hold() cut off, then what came meanwhile."""
+        with self.lock:
+            if self.held is None:
+                return False
+            rest, self.held, self.cut = self.held[1], None, None
+            for sentence in rest:
+                self.queue.put((self.generation, sentence))
+        log(f"  resumed, {len(rest)} sentences")
+        return True
+
+    def drop_held(self):
+        """Drop what hold() kept, and what came meanwhile."""
+        with self.lock:
+            if self.held is None:
+                return
+            self.held = None
+        log("  held reading dropped")
+
+    def step_pace(self, factor):
+        low, high = PACE_RANGE
+        with self.lock:
+            self.pace = min(high, max(low, self.pace * factor))
+            pace = self.pace
+        log(f"  pace {pace:.2f}")
+        try:
+            PACE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            PACE_FILE.write_text(f"{pace:.3f}\n")
+        except OSError as e:
+            log(f"pace not saved: {e}")
+
+    def cue(self, notes=(660, 880)):
+        """A short, soft chime: two notes rising, a message is being sent;
+        falling (WARN_NOTES), the user's speech was skipped or the message
+        failed to send; three falling
+        (CLEAR_NOTES), the context was cleared."""
+        if not settings["readAloud"] or not settings["soundCues"] or args.dry_run:
+            return
+        rate = 24000
+        t = np.arange(int(rate * 0.07)) / rate
+        fade = np.minimum(1, np.minimum(t, t[::-1]) / 0.01)
+        notes = [np.sin(2 * np.pi * f * t) * fade * 0.15 for f in notes]
+        pcm = np.concatenate([np.zeros(int(rate * lead_seconds())), *notes])
+        player = self.start_player(rate)
+        try:
+            player.stdin.write((pcm * 32767).astype("<i2").tobytes())
+            player.stdin.close()
+        except (BrokenPipeError, ValueError):
+            pass
+        threading.Thread(target=player.wait, daemon=True).start()
+
+    def stop(self):
+        """Stop reading and drop what is queued. Returns what was heard if a
+        reply was cut off, and keeps it for take_cut()."""
+        with self.lock:
+            pending = bool(self.held and self.held[1]) or self.making is not None
+            self.generation += 1
+            self.held = None
+            while not self.queue.empty():
+                self.queue.get_nowait()
+                pending = True
+            heard = None
+            if self.player is not None:
+                heard = self.position()
+                self.close(kill=True)
+                if heard is not None:
+                    self.cut = heard
+            if pending and self.cut is None:
+                self.missed = True
+        return heard
+
+    def take_cut(self):
+        """What was heard of the reply cut off, or None, and whether one was
+        dropped unheard; both are then forgotten."""
+        with self.lock:
+            cut, missed = self.cut, self.missed
+            self.cut, self.missed = None, False
+        return cut, missed
+
+    def close(self, kill=False):
+        """Close the player; with the lock held."""
+        player, self.player = self.player, None
+        self.played, self.started = [], None
+        if kill:
+            player.kill()
+        else:
+            player.stdin.close()
+        threading.Thread(target=player.wait, daemon=True).start()
+        set_speaking(False)
+
+    @staticmethod
+    def start_player(rate, pipe=1 << 20, name="auto-dictate-voice"):
+        """pw-play for raw samples, by default with a pipe that holds 23 s of
+        speech (1 MiB, as much as a user may set), so writing seldom waits
+        for playback; when it does, it waits outside the lock."""
+        player = subprocess.Popen(
+            [
+                "pw-play", "--raw", "--rate", str(rate), "--channels", "1",
+                "--format", "s16",
+                "--properties", f"{{ node.name = {name} media.role = Communication }}",
+                "-",
+            ],
+            stdin=subprocess.PIPE,
+        )
+        fcntl.fcntl(player.stdin.fileno(), fcntl.F_SETPIPE_SZ, pipe)
+        return player
+
+    def run(self):
+        # Loaded and warmed up now rather than on the first reply, which
+        # would wait 1.2 s for the load and 0.35 s more for the first
+        # sentence's run through the model (2026-12-10).
+        try:
+            self.load()
+            self.tts.generate("Hi.", sid=VOICE_ID, speed=self.pace)
+        except Exception as e:
+            log(f"speech failed to load: {e}")
+            self.tts = None
+        while True:
+            held = self.held  # set to None by other threads
+            if held is not None:
+                # Waiting on whether the speech that cut it off was meant
+                # for it; what streams in meanwhile waits in the queue.
+                if time.monotonic() - held[0] > HELD_MAX:
+                    self.drop_held()
+                time.sleep(0.05)
+                continue
+            if recording and self.player is None:
+                # The user is speaking (a segment is open): a reply waits
+                # until they are done rather than starting over them. One
+                # already playing is cut off by a barge-in instead.
+                time.sleep(0.05)
+                continue
+            reading, take = settings["readAloud"], None
+            with self.lock:
+                try:
+                    item = self.queue.get_nowait()
+                except queue.Empty:
+                    item = None
+                # Taken and marked as being made at once, so hold() always
+                # finds it in the queue or in `making`.
+                if item and item[0] == self.generation and reading:
+                    take, self.making = item, item[1]
+            if item is None:
+                time.sleep(0.05)
+                # Switched off in the bar: what is still playing stops too.
+                if self.busy and not settings["readAloud"]:
+                    log("  reading switched off")
+                    self.stop()
+                with self.lock:
+                    # Done once everything written has had time to play.
+                    if self.player is not None:
+                        if time.monotonic() - self.started > self.length() + 0.3:
+                            self.close()
+                continue
+            if take is None:  # dropped by stop() or hold(), or reading is off
+                continue
+            generation, sentence = take
+            try:
+                if self.tts is None:
+                    self.load()
+                audio = self.tts.generate(sentence, sid=VOICE_ID, speed=self.pace)
+            except Exception as e:
+                log(f"speech failed: {e}")
+                with self.lock:
+                    self.making = None
+                continue
+            samples = np.clip(np.asarray(audio.samples, dtype=np.float32), -1, 1)
+            pcm = (samples * 32767).astype("<i2").tobytes()
+            seconds = len(samples) / audio.sample_rate
+            with self.lock:
+                self.making = None
+                if generation != self.generation:
+                    continue
+                log(f"  speak: {sentence!r}")
+                if args.dry_run:
+                    continue
+                if self.player is None:
+                    self.player = self.start_player(audio.sample_rate)
+                    self.started = time.monotonic()
+                    lead = lead_seconds()
+                    if lead:
+                        self.played.append(("", lead))
+                        pcm = bytes(2 * int(lead * audio.sample_rate)) + pcm
+                    set_speaking(True)
+                elif time.monotonic() - self.started > self.length():
+                    # The player ran dry in between: time from now on.
+                    self.started = time.monotonic() - self.length()
+                self.played.append((sentence, seconds))
+                player = self.player
+            try:
+                player.stdin.write(pcm)
+                player.stdin.flush()
+            except (BrokenPipeError, ValueError):  # stopped meanwhile
+                pass
+
+
+class Voice:
+    """Talking to a T3 thread rather than dictating into it.
+
+    While a T3 window, focused or not, shows a coordinator thread (its
+    title is "project / thread title"), each segment of the user's English is
+    sent to that thread through T3's MCP endpoint, and its new assistant text
+    is read aloud as it streams, until another thread is talked to or the
+    user types to this one: replies to a typed message stay silent. A chime
+    says a message is going; a soft hum, that the agent is running a turn.
+    A message within RESTART of the last one to the thread restarts its turn.
+
+    Any voice (BARGE_IN of speech) holds the reading. If the segment turns out
+    to be another voice, noise or a backchannel ("mhm"), the reading goes on
+    from the sentence it cut; otherwise the message sent ends with what was
+    heard, [interrupted while hearing: "..."], or [not read aloud: ...] for a
+    reply that came while the user spoke, and then SPOKEN. The notes go last
+    because T3 shows a message from its tools by its first line. Said alone, "stop", "repeat
+    that", "slower" and "faster" act on the reading and send nothing."""
+
+    def __init__(self):
+        self.project = args.coordinator_project
+        self.t3 = T3(args.t3_token)
+        self.speaker = Speaker(args.tts)
+        self.lock = threading.Lock()
+        self.thread = None  # the T3 thread read aloud
+        self.after = None  # its items up to this position are dealt with
+        self.spoken = {}  # item id: how much of its speakable text is queued
+        self.complained = None  # the last error told, so it is told once
+        # The thread when last read: working (for wait()) includes "waiting",
+        # idle while background tasks run, which T3 won't restart; running
+        # doesn't; active (for the hum) also leaves out waiting on a thread.
+        self.working = self.running = self.active = False
+        self.fresh = set()  # titles whose next message starts a fresh session
+        self.last = None  # (thread, the end of its speech) of the last message
+        self.reply = ""  # the reply read last, all of it, for "repeat that"
+        # Whether the user's last message to the followed thread, up to
+        # `after`, was spoken: its replies are read aloud only then.
+        self.aloud = True
+        # Bumped by each send: a read of the thread begun before it must
+        # neither read aloud nor move `after`, or a reply is read again.
+        self.sent = 0
+        threading.Thread(target=self.read, daemon=True).start()
+        threading.Thread(target=self.hum, daemon=True).start()
+
+    def hum(self):
+        """Play the working hum while the agent runs a turn and nothing else
+        plays: one stream for as long as that lasts, written 0.1 s at a time
+        into a pipe that holds little more, so it stops within 0.25 s, faded
+        out rather than cut, which would click."""
+        rate = 16000
+        t = np.arange(int(rate * WORKING_SWELL)) / rate
+        swell = 0.65 + 0.35 * np.sin(2 * np.pi * t / WORKING_SWELL)
+        wave_ = np.sin(2 * np.pi * WORKING_HZ * t) + 0.3 * np.sin(4 * np.pi * WORKING_HZ * t)
+        loop = wave_ / 1.3 * swell * WORKING_LEVEL
+        step = rate // 10
+        pieces = [loop[i : i + step] for i in range(0, len(loop), step)]
+        delay = np.zeros(int(rate * WORKING_DELAY))
+        fade_in = np.minimum(1, np.arange(int(rate * WORKING_FADE)) / (rate * WORKING_FADE))
+        fade_out = np.linspace(1, 0, step)
+
+        def pcm(samples):
+            return (samples * 32767).astype("<i2").tobytes()
+
+        player, i = None, 0
+        while True:
+            on = (
+                self.active
+                and settings["readAloud"]
+                and settings["soundCues"]
+                and not args.dry_run
+                and not recording
+                and not self.speaker.busy
+                and self.speaker.held is None
+            )
+            try:
+                if not on:
+                    if player is not None:
+                        player.stdin.write(pcm(pieces[i] * fade_out))
+                        player.stdin.close()
+                        threading.Thread(target=player.wait, daemon=True).start()
+                        player = None
+                    time.sleep(0.1)
+                    continue
+                if player is None:
+                    player = Speaker.start_player(rate, 4096, "auto-dictate-working")
+                    i, faded = 0, 0
+                    player.stdin.write(pcm(delay))  # blocks while the pipe is full
+                piece = pieces[i]
+                if faded < len(fade_in):
+                    ramp = fade_in[faded : faded + len(piece)]
+                    piece = piece * np.pad(ramp, (0, len(piece) - len(ramp)), constant_values=1)
+                    faded += len(piece)
+                player.stdin.write(pcm(piece))
+                player.stdin.flush()
+            except (BrokenPipeError, ValueError):
+                player = None
+                continue
+            i = (i + 1) % len(pieces)
+
+    def wait(self, limit=180):
+        """With --file: wait for the reply to be read before exiting."""
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            time.sleep(POLL_IDLE * 1.5)  # a read after the last change
+            if not self.working and not self.speaker.busy:
+                return
+
+    def target(self, nodes):
+        """The thread title, if a T3 window shows a coordinator thread,
+        focused or not; the focused one first if several do."""
+        for node in sorted(nodes, key=lambda n: not n.get("focused")):
+            project, sep, title = (node.get("name") or "").partition(" / ")
+            if node.get("app_id") == T3_APP_ID and sep and project == self.project:
+                return title
+        return None
+
+    def barge_in(self):
+        """On the capture loop: cut the reading off, whoever speaks, keeping
+        the rest until the segment tells whether it was meant for it.
+        Whether a reading was cut."""
+        if self.speaker.busy:
+            log(f"  barge-in, heard {self.speaker.hold()!r}")
+            return True
+        return False
+
+    def playback(self, text):
+        """Act on a playback command; whether the text was one."""
+        if STOP_READING.match(text):
+            log("  stop reading")
+            self.speaker.stop()
+            self.speaker.take_cut()
+        elif REPEAT.match(text):
+            log("  repeat")
+            self.speaker.stop()
+            self.speaker.take_cut()
+            with self.lock:
+                reply = self.reply
+            self.speaker.say(reply)
+        elif SLOWER.match(text) or FASTER.match(text):
+            self.speaker.step_pace(1 / PACE_STEP if SLOWER.match(text) else PACE_STEP)
+            self.speaker.resume()
+        else:
+            return False
+        return True
+
+    def interrupted(self, overheard=None):
+        """Stop reading; the note on what was heard, if a reply was cut off
+        or the speech started over one (`overheard`, what was heard then),
+        or that a reply was dropped before any of it was read."""
+        self.speaker.stop()
+        cut, missed = self.speaker.take_cut()
+        heard = cut or overheard
+        if heard:
+            return f'[interrupted while hearing: "{heard}"]'
+        if missed:
+            log("  reply dropped unread")
+            return "[not read aloud: your last reply came while I was speaking]"
+        return ""
+
+    def clear(self, title):
+        """Start the next message to this thread in a fresh session; what a
+        reply was cut off at means nothing there, so it is dropped."""
+        self.speaker.stop()
+        self.speaker.take_cut()
+        self.fresh.add(title)
+        self.speaker.cue(CLEAR_NOTES)
+        log(f"  voice: next message to {title!r} starts fresh")
+        notify_segment("Voice mode", "Context cleared: the next message starts a fresh session")
+
+    def send(self, text, title=None, thread=None, start=None, end=None):
+        """Send through T3's API, to the thread given or the voice project
+        thread of this title, on the worker, so messages go in the order
+        said. Then read aloud what the thread gets after its last item
+        before the message. `start` and `end` are the speech's, on the
+        segment clock.
+
+        The chime plays first, not once T3 has the message: its round trip
+        took 0.17s median and 0.74s p90 over 2026-12-03..10, longer than
+        transcribing. A failure gets WARN_NOTES after it, and a notice."""
+        self.speaker.cue()
+        try:
+            if thread is None:
+                thread = self.find(title)
+            if thread is None:
+                raise T3Error(f"no coordinator thread called {title!r}")
+            last = self.t3.call(
+                "t3_thread_read",
+                {"threadId": thread, "view": "activity", "limit": 1, "maxCharsPerItem": 1},
+            )["items"]
+            message = {"threadId": thread, "message": text, "mode": "auto"}
+            if title in self.fresh:
+                message["freshContext"] = True
+            elif (
+                self.last
+                and self.last[0] == thread
+                and start is not None
+                and start - self.last[1] <= RESTART
+                and self.running
+            ):
+                message["mode"] = "restart"
+                log(f"  voice: restart, after {(start - self.last[1]) * FRAME / RATE:.1f}s")
+            try:
+                self.t3.call("t3_thread_send", message)
+            except T3Error as e:
+                # The turn may have ended since the thread was last read;
+                # then the message starts a new one rather than being lost.
+                if message["mode"] != "restart" or "no running turn" not in str(e):
+                    raise
+                log("  voice: the turn had ended, sent as a new one")
+                message["mode"] = "auto"
+                self.t3.call("t3_thread_send", message)
+            self.fresh.discard(title)
+            self.last = (thread, end)
+        except T3Error as e:
+            self.speaker.cue(WARN_NOTES)
+            self.complain(e)
+            return
+        with self.lock:
+            self.sent += 1
+            self.thread, self.spoken, self.aloud = thread, {}, True
+            self.after = last[-1]["position"] if last else -1
+        log(f"  voice: following {thread}")
+        self.complained = None
+
+    def complain(self, error):
+        log(f"  voice: {error}")
+        if str(error) != self.complained:
+            self.complained = str(error)
+            notify_segment("Voice mode", str(error))
+
+    def find(self, title):
+        """The coordinator thread with this title, the one updated last if
+        several have it."""
+        projects = self.t3.call("t3_project_list", {"limit": 200})["projects"]
+        ids = [p["id"] for p in projects if p["title"] == self.project and not p.get("deletedAt")]
+        if not ids:
+            raise T3Error(f"no T3 project called {self.project}")
+        threads = []
+        for project in ids:
+            threads += self.t3.call("t3_thread_list", {"projectId": project, "limit": 50})["threads"]
+        named = sorted((t for t in threads if t["title"] == title), key=lambda t: t["updatedAt"])
+        return named[-1]["threadId"] if named else None
+
+    def read(self):
+        """Read the followed thread's new assistant text aloud as it comes."""
+        while True:
+            with self.lock:
+                thread, after, sent, aloud = self.thread, self.after, self.sent, self.aloud
+            if thread is None:
+                time.sleep(POLL_RUNNING)
+                continue
+            # Messages only, and every page of them (hasMore: T3 ends a page
+            # near 20,000 characters). As activity, a background agent's item,
+            # running while it waits, held `after` back and the reply after it
+            # off the page.
+            try:
+                items, page_after = [], after
+                while True:
+                    result = self.t3.call(
+                        "t3_thread_read",
+                        {
+                            "threadId": thread, "view": "messages", "afterPosition": page_after,
+                            "limit": 50, "maxCharsPerItem": 20000,
+                        },
+                    )
+                    items += result["items"]
+                    if not result.get("hasMore") or not result["items"]:
+                        break
+                    page_after = result["items"][-1]["position"]
+                info = result["thread"]
+                status = info["status"]
+            except (T3Error, LookupError, TypeError, ValueError) as e:
+                self.active = False  # no hum for a thread it can't see
+                self.complain(e)
+                time.sleep(POLL_IDLE)
+                continue
+            self.running = status in ("preparing", "queued", "starting", "running")
+            self.working = working = self.running or status == "waiting"
+            self.active = self.running and not info.get("blockedOnThreadWait")
+            # Dealt with: the messages up to the first still streaming. Their
+            # positions are the activity's, so they skip numbers. A user
+            # message without SPOKEN was typed (or sent by another thread):
+            # what follows it stays silent until the next spoken one.
+            done, done_aloud, settled = after, aloud, True
+            for item in items:
+                finished = item["status"] != "running"
+                if item["type"] == "user_message":
+                    aloud = item["text"].rstrip().endswith(SPOKEN)
+                elif item["type"] == "assistant_message" and aloud:
+                    self.speak(thread, sent, item, finished)
+                settled = settled and finished
+                if settled:
+                    done, done_aloud = item["position"], aloud
+            with self.lock:
+                if self.thread == thread and self.sent == sent and done != after:
+                    self.after, self.aloud = done, done_aloud
+            time.sleep(POLL_RUNNING if working or info.get("pendingBackgroundTasks") else POLL_IDLE)
+
+    def speak(self, thread, sent, item, finished):
+        """Queue the item's text not yet queued: while it streams, up to its
+        last sentence end; once finished, all of it."""
+        text = speakable(item["text"])
+        with self.lock:
+            if self.thread != thread or self.sent != sent:
+                return
+            self.reply = text
+            start = self.spoken.get(item["itemId"], 0)
+            end = len(text)
+            if not finished:
+                open_ = OPEN_MARKUP.search(text)
+                final = text[: open_.start()] if open_ else text
+                ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", final)]
+                end = max([e for e in ends if e > start], default=start)
+            if end <= start:
+                return
+            self.spoken[item["itemId"]] = end
+        self.speaker.say(text[start:end])
 
 
 def agreed_sentences(before, now):
@@ -325,6 +1463,7 @@ class Utterance:
     def __init__(self):
         self.audio = np.zeros(0, dtype=np.int16)
         self.typed, self.words, self.end, self.window = "", [], None, None
+        self.shown = ""  # self.typed as cleaned, which is what is on screen
         self.keys = None  # the keypress token after typing
 
     def follows(self, start, window):
@@ -346,9 +1485,38 @@ class Utterance:
         log("  typed in between: starting anew")
         return False
 
-    def add(self, audio, text, words, start, end, transcribe):
-        window = None if args.file else focused_window()
+    def add(self, audio, text, words, start, end, transcribe, overheard=None):
+        nodes = [] if args.file else sway_nodes()
+        focused = next((n for n in nodes if n.get("focused")), None)
+        window = focused and focused.get("id")
+        if focused:
+            # Where the text went, for the log; not the title, which can
+            # hold what was typed.
+            app = focused.get("app_id") or (
+                focused.get("window_properties") or {}
+            ).get("class")
+            log(f"  window: {app}")
+        # Auto-send off in the bar: a coordinator thread is dictated into like
+        # any other window, and only while it is focused.
+        title = voice.target(nodes) if voice and settings["autoSend"] else None
+        if title is not None or (voice and args.file and args.coordinator_thread):
+            self.talk(text, title, overheard, start, end)
+            return
+        if any(c.match(text) for c in PLAYBACK) and len(WORD.findall(text)) == 1:
+            # Let through for coordinator threads only: a lone word is too
+            # often misheard to type.
+            log("  playback command outside a coordinator thread, dropped")
+            return
         follows = self.follows(start, window)
+        if SEND.match(text):
+            # A "send it" of its own: Enter on what is typed, left as it is,
+            # rather than a pass over the utterance with "send it" on the end.
+            if follows:
+                type_text(self.shown, self.shown.rstrip())
+            log("  send")
+            press_enter()
+            self.__init__()
+            return
         if follows and len(self.audio) >= MAX_UTTERANCE * FRAME:
             # Logged to see whether it happens: only when the cap alone ends it.
             log(
@@ -366,13 +1534,45 @@ class Utterance:
         else:
             self.__init__()
             buffer, whole, now, final = audio, text, words, 0
-        type_text(self.typed, whole + " ")
+        cleaned, send = send_it(clean(whole))
+        if cleaned != whole or send:
+            log(f"  cleaned: {cleaned!r}" + (", send" if send else ""))
+        # The space a following segment needs, unless the prompt is sent.
+        shown = cleaned + " " if cleaned and not send else cleaned
+        type_text(self.shown, shown)
+        if send:
+            press_enter()
+            self.__init__()
+            return
         self.audio, self.typed, self.words = buffer, whole + " ", now
+        self.shown = shown
         self.end, self.window = end, window
         if args.keypresses:
             self.keys = keypresses()
         if final:
             self.drop_final(final)
+
+    def talk(self, text, title, overheard=None, start=None, end=None):
+        """Send a segment to a coordinator thread at once, rather than keep
+        it open for the next to revise: Smart Turn has said the turn is over.
+        A "send it" is dropped, and alone sends nothing more; "clear context"
+        alone sends nothing, and the next message starts a fresh session."""
+        self.__init__()
+        if CLEAR.match(text):
+            voice.clear(title)
+            return
+        if voice.playback(text):
+            return
+        cleaned, _ = send_it(clean(text))
+        if not cleaned:
+            return
+        heard = voice.interrupted(overheard)
+        message = cleaned
+        if heard and title not in voice.fresh:  # a fresh session has no use for it
+            message += "\n\n" + heard
+        message += "\n\n" + SPOKEN
+        log(f"  voice: send {message!r}")
+        voice.send(message, title, args.coordinator_thread if args.file else None, start, end)
 
     def drop_final(self, n):
         """Leave the first n words as typed for good, and their audio out of
@@ -384,10 +1584,18 @@ class Utterance:
             # every pass is longer until MAX_UTTERANCE.
             log(f"  words don't spell the text: {prefix!r} vs {self.typed!r}")
             return
+        # Cleanup may reach across the cut, as a restart that repeats the
+        # sentence before it does; then the screen isn't the final text
+        # followed by the rest, and nothing turns final yet.
+        shown = clean(prefix)
+        if not self.shown.startswith(shown):
+            log(f"  cleanup spans the cut: {shown!r} vs {self.shown!r}")
+            return
         t1 = done[-1]["t1"]
         cut = (t1 + rest[0]["t0"]) // 2 if rest else t1 + 300  # ms
         self.audio = self.audio[cut * RATE // 1000 :]
         self.typed = self.typed[len(prefix) :].lstrip()
+        self.shown = self.shown[len(shown) :].lstrip()
         self.words = [{**w, "t0": w["t0"] - cut, "t1": w["t1"] - cut} for w in rest]
         log(f"  final: {prefix!r}, {len(self.audio) / RATE:.1f}s left")
 
@@ -401,7 +1609,20 @@ def unknown_words(text, vocabulary):
     ]
 
 
-def judge(audio, ended, transcribe, identifier, vocabulary):
+def is_english(text, identifier, vocabulary):
+    """Whether the text reads as English, and why. The unknown words are
+    counted, not named, to keep the text out of the log."""
+    unknown = len(unknown_words(text, vocabulary))
+    if not unknown:
+        return True, "all listed"
+    if len(WORD.findall(text)) <= SHORT_WORDS:
+        return False, f"{unknown} unknown words"
+    lang, confidence = identifier.classify(text)
+    english = lang == "en" and confidence >= MIN_CONFIDENCE
+    return english, f"{lang} {confidence:.2f}, {unknown} unknown words"
+
+
+def judge(audio, ended, transcribe, listener, identifier, vocabulary, report):
     """The segment's text, its words, and whether it is a lone word to hold.
     The text is None if it is something other than English, "" if it is
     nothing to go by (noise, a lone word). `ended` says what ended the
@@ -411,45 +1632,75 @@ def judge(audio, ended, transcribe, identifier, vocabulary):
         log(f"{seconds:.1f}s: dropped, {app} is recording")
         return None, [], False
     started = time.monotonic()
-    text, words = transcribe(audio)
+    # Who spoke is told while Parakeet transcribes, in its own process.
+    # Its reply is read even if that fails, or the next segment would get it.
+    transcribe.send(audio)
+    try:
+        similar, c50 = listener(audio)
+    finally:
+        text, words = transcribe.receive()
     p = [w["p"] for w in words if "p" in w]
     # Every word's confidence, whatever the verdict, so any rule can be tried
     # on the log.
-    head = f"{seconds:.1f}s {ended} -> {time.monotonic() - started:.2f}s p [{' '.join(f'{x:.2f}' for x in p)}]"
+    # "p min": each word's least sure token. Lines before 2026-12-03 say
+    # "p" and hold the mean of its tokens, which runs higher; don't compare
+    # the two.
+    head = f"{seconds:.1f}s {ended} -> {time.monotonic() - started:.2f}s p min [{' '.join(f'{x:.2f}' for x in p)}]"
     if not text:
         return "", words, False
     found = WORD.findall(text)  # so "820, 20." has none
     count = len(found)
+    ranked = sorted(p) or [1.0]
+    weakest = ranked[: max(1, len(ranked) // 3)]
+    top, third = ranked[-1], sum(weakest) / len(weakest)
+    unsure = []
+    if top < MIN_TOP:
+        unsure.append(f"top {top:.2f}")
+    if third < MIN_THIRD:
+        unsure.append(f"weakest third {third:.2f}")
+    scores = f"top {top:.2f} weakest third {third:.2f}, "
+    scores += ("" if similar is None else f"voice {similar:.2f} ") + f"C50 {c50:.0f}"
+
+    def verdict(kind, why, result):
+        # Only typed text, the user's English, is logged as it is, ending
+        # " type: 'text'" for dictation-replacements; the rest as a hash.
+        said = f"type: {text!r}" if kind == "typed" else digest(text)
+        log(f"{head} {kind}, {why}, {scores}, {said}")
+        report(kind, why, text, scores)
+        return result
+
+    other = []
+    if similar is not None and similar < MIN_VOICE and settings["voiceProfile"]:
+        other.append(f"voice profile {similar:.2f}")
+    if c50 < MIN_C50:
+        other.append(f"echo C50 {c50:.0f}")
+    if other:  # another voice: ends the utterance, as a drop does
+        return verdict("skipped", ", ".join(other), (None, words, False))
+    if SEND.match(text) or CLEAR.match(text) or (voice and any(c.match(text) for c in PLAYBACK)):
+        return verdict("typed", "command", (text, words, False))
+    if unsure:
+        return verdict("skipped", "confidence " + ", ".join(unsure), ("", words, False))
     if count == 1 and found[0].lower() in LONE_WORDS:
-        log(f"{head} lone word listed type: {text!r}")
-        return text, words, False
+        return verdict("typed", "lone word listed", (text, words, False))
+    if count == 1:
+        return verdict("held", "one word", ("", words, True))
     if count < MIN_WORDS:
-        log(f"{head} hold, too short: {text!r}")
-        return "", words, count == 1
-    unknown = unknown_words(text, vocabulary)
-    if not unknown:
-        english, why = True, "all listed"
-    elif count <= SHORT_WORDS:
-        english, why = False, f"unknown {unknown}"
-    else:
-        lang, confidence = identifier.classify(text)
-        english = lang == "en" and confidence >= MIN_CONFIDENCE
-        why = f"{lang} {confidence:.2f} unknown {unknown}"
-    verdict = "type" if english else "drop"
-    log(f"{head} {why} {verdict}: {text!r}")
-    return (text if english else None), words, False
+        return verdict("skipped", "too short", ("", words, False))
+    english, why = is_english(text, identifier, vocabulary)
+    if not english:
+        return verdict("skipped", f"not English, {why}", (None, words, False))
+    return verdict("typed", why, (text, words, False))
 
 
 def held(words, pauses):
-    """The words with each pause Smart Turn held marked where it fell, as
-    [seconds probability]: "Could we [1.2s 0.01] like listen to..."."""
+    """Each pause Smart Turn held, as seconds, its probability and the words
+    before it, out of how many: "1.2s 0.01 after 2/7"."""
     out, rest = [], list(pauses)
-    for w in words:
+    for i, w in enumerate(words):
         while rest and rest[0][0] < w["t0"]:
             _, seconds, p = rest.pop(0)
-            out.append(f"[{seconds:.1f}s {p:.2f}]")
-        out.append(w["text"])
-    return " ".join(out)
+            out.append(f"{seconds:.1f}s {p:.2f} after {i}/{len(words)}")
+    return ", ".join(out)
 
 
 segments = queue.Queue()
@@ -460,6 +1711,7 @@ def worker():
     # langid alone takes about 2 s to unpickle its model.
     transcribe = Parakeet()
     transcribe.start()
+    listener = Listener()
     identifier = langid.langid.LanguageIdentifier.from_modelstring(
         langid.langid.model, norm_probs=True
     )
@@ -468,16 +1720,17 @@ def worker():
         vocabulary = {line.strip().lower() for line in f}
     utterance = Utterance()
     last_end = None
-    lone = None  # a lone word's (audio, start, end, keypress token), held back
+    # A lone word's (audio, start, end, keypress token, overheard), held back.
+    lone = None
     while True:
-        audio, start, end, ended, pauses = segments.get()
+        audio, start, end, ended, pauses, overheard, barged = segments.get()
         # The gap tells a turn cut too early, and spoken on at once, from a new one.
         if last_end is not None:
             ended += f", after {(start - last_end) * FRAME / RATE:.1f}s"
         last_end = end
         # A lone word held back goes in front, to be judged with what follows.
         if lone is not None:
-            lone_audio, lone_start, lone_end, lone_keys = lone
+            lone_audio, lone_start, lone_end, lone_keys, lone_overheard = lone
             lone = None
             if start - lone_end <= CONTINUE and (
                 not args.keypresses or keypresses() == lone_keys
@@ -485,20 +1738,54 @@ def worker():
                 shift = len(lone_audio) * 1000 // RATE
                 pauses = [(at + shift, s, p) for at, s, p in pauses]
                 audio, start = np.concatenate([lone_audio, audio]), lone_start
+                overheard = lone_overheard or overheard
                 ended += ", with the held word"
+        # Without a verdict, the segment was dropped for another recorder,
+        # had no text, or failed.
+        note = {"seconds": round(len(audio) / RATE, 2), "ended": ended, "verdict": None}
+
+        def report(verdict, why, text, scores):
+            note.update(verdict=verdict, reason=why, text=text, scores=scores)
+            # Typed text is on screen already; only what wasn't typed, to
+            # tell why.
+            if verdict != "typed":
+                notify_segment(f"{verdict.capitalize()}: {why}", text)
+            if verdict == "skipped" and voice and not why.startswith(("voice profile", "echo")):
+                if (args.file and args.coordinator_thread) or (
+                    settings["autoSend"] and voice.target(sway_nodes()) is not None
+                ):
+                    voice.speaker.cue(WARN_NOTES)
+
         try:
-            text, words, hold = judge(audio, ended, transcribe, identifier, vocabulary)
+            try:
+                text, words, hold = judge(audio, ended, transcribe, listener, identifier, vocabulary, report)
+            finally:
+                keep_segment(audio, note)
             if pauses:
                 log(f"  held: {held(words, pauses)}")
+            if barged and voice:
+                said = " ".join(w["text"] for w in words)
+                # Not the user speaking to it: read on. "Slower" and the
+                # like resume it themselves, in talk().
+                if text is None or BACKCHANNEL.match(said) or not said.strip():
+                    if voice.speaker.resume() and text:
+                        text = ""  # a backchannel is not sent
+                    hold = False
+                elif hold:  # a lone word is not a message yet
+                    voice.speaker.resume()
             if hold:
-                lone = (audio, start, end, keypresses() if args.keypresses else None)
+                lone = (audio, start, end, keypresses() if args.keypresses else None, overheard)
             elif text is None:
                 utterance = Utterance()
             elif text:
-                utterance.add(audio, text, words, start, end, transcribe)
+                utterance.add(audio, text, words, start, end, transcribe, overheard)
         except Exception as e:  # keep listening; the next segment retries
             log(f"segment failed: {e}")
             utterance = Utterance()
+        if barged and voice and lone is None:
+            # Typed elsewhere, or dropped: the reading it cut is not wanted.
+            # A lone word held is judged with what follows instead.
+            voice.speaker.drop_held()
         segments.task_done()
 
 
@@ -548,6 +1835,20 @@ def mel_filters():
     return np.maximum(0, np.minimum(rising, falling)) * (2 / (edges[2:] - edges[:-2]))
 
 
+MEL_FILTERS = mel_filters()
+HANN = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(400) / 400)
+
+
+def log_mel(x):
+    """Whisper's log-mel features of samples x, (80, frames)."""
+    x = np.pad(x, 200, mode="reflect")
+    # 25 ms frames every 10 ms; Whisper drops the last.
+    windows = np.lib.stride_tricks.sliding_window_view(x, 400)[::160][:-1]
+    power = np.abs(np.fft.rfft(windows * HANN)) ** 2
+    spec = np.log10(np.maximum(power @ MEL_FILTERS, 1e-10))
+    return ((np.maximum(spec, spec.max() - 8) + 4) / 4).T
+
+
 class SmartTurn:
     """Smart Turn v3: whether the speaker has finished, from the audio alone.
 
@@ -563,21 +1864,13 @@ class SmartTurn:
         self.session = ort.InferenceSession(
             path, opts, providers=["CPUExecutionProvider"]
         )
-        self.filters = mel_filters()
-        self.window = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(400) / 400)
 
     def features(self, audio):
         n = TURN_SECONDS * RATE
         x = audio[-n:].astype(np.float64) / 32768
         x = np.pad(x, (n - len(x), 0))
         x = (x - x.mean()) / np.sqrt(x.var() + 1e-7)
-        x = np.pad(x, 200, mode="reflect")
-        # 25 ms frames every 10 ms; Whisper drops the last.
-        windows = np.lib.stride_tricks.sliding_window_view(x, 400)[::160][:-1]
-        power = np.abs(np.fft.rfft(windows * self.window)) ** 2
-        spec = np.log10(np.maximum(power @ self.filters, 1e-10))
-        spec = (np.maximum(spec, spec.max() - 8) + 4) / 4
-        return spec.T[None].astype(np.float32)
+        return log_mel(x)[None].astype(np.float32)
 
     def __call__(self, audio):
         """The probability that the turn in this audio is over."""
@@ -602,6 +1895,8 @@ class Segmenter:
         self.done = None  # Smart Turn's answer for the current pause
         self.pauses = []  # (ms into the segment, seconds, Smart Turn's answer)
         self.warm = False  # whether the VAD has seen every frame since a reset
+        self.overheard = None  # what was heard of a reply playing as it opened
+        self.barged = False  # whether it cut the reading off
 
     @property
     def idle(self):
@@ -620,12 +1915,18 @@ class Segmenter:
             self.speech += 1
             self.silence = 0
             self.done = None
+            if voice and self.speech == BARGE_IN:
+                self.barged = voice.barge_in()
         else:
             self.silence += 1
         if self.silence == TURN_CHECK and self.speech >= MIN_SPEECH:
             # On the capture thread: the pipe holds the audio meanwhile.
             self.done = self.turn(np.concatenate(self.current))
-        if self.done is not None and self.done >= TURN_DONE:
+        if (
+            self.done is not None
+            and self.done >= TURN_DONE
+            and self.silence >= TURN_CHECK + TURN_HOLD
+        ):
             self.end(f"turn {self.done:.2f}")
         elif self.silence >= PAUSE:
             done = "unasked" if self.done is None else f"{self.done:.2f}"
@@ -642,6 +1943,8 @@ class Segmenter:
                     self.count - self.silence,
                     ended,
                     self.pauses,
+                    self.overheard,
+                    self.barged,
                 )
             )
         self.reset()
@@ -665,6 +1968,7 @@ class Segmenter:
             self.warm = True
         if self.vad(frame) >= START:
             self.current, self.speech, self.silence = list(self.history), 1, 0
+            self.overheard = voice and voice.speaker.hearing()
             emit("recording")
 
 
@@ -675,7 +1979,7 @@ def file_frames(path):
     for i in range(0, len(pcm) - FRAME + 1, FRAME):
         yield pcm[i : i + FRAME]
     # Trailing silence, so the last segment closes.
-    yield from [np.zeros(FRAME, dtype=np.int16)] * frames(2)
+    yield from [np.zeros(FRAME, dtype=np.int16)] * (PAUSE + 1)
 
 
 class Unplugged(Exception):
@@ -744,6 +2048,7 @@ def worker_died(failure):
 
 
 threading.excepthook = worker_died
+voice = Voice() if args.coordinator_project and args.tts and args.t3_token else None
 threading.Thread(target=worker, daemon=True).start()
 segmenter = Segmenter(Vad(args.vad), SmartTurn(args.turn))
 
@@ -751,6 +2056,8 @@ if args.file:
     for frame in file_frames(args.file):
         segmenter.feed(frame)
     segments.join()
+    if voice:
+        voice.wait()
 else:
     try:
         for frame in microphone_frames(segmenter):

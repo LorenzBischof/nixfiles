@@ -259,6 +259,41 @@ in
       ];
     };
   };
+  # Echo cancellation (WebRTC AEC) between the built-in mic and speakers. The
+  # cancelled source and sink are the defaults apps see; the hardware nodes are
+  # pinned as masters so the module never captures from or plays into itself.
+  # priority.session above the hardware nodes' default makes WirePlumber pick
+  # them as the defaults.
+  services.pipewire.extraConfig.pipewire."99-echo-cancel" = {
+    "context.modules" = [
+      {
+        name = "libpipewire-module-echo-cancel";
+        args = {
+          "library.name" = "aec/libspa-aec-webrtc";
+          "capture.props" = {
+            "node.name" = "echo-cancel-capture";
+            "node.passive" = true;
+            "target.object" = "alsa_input.pci-0000_c1_00.6.analog-stereo";
+          };
+          "playback.props" = {
+            "node.name" = "echo-cancel-playback";
+            "node.passive" = true;
+            "target.object" = "alsa_output.pci-0000_c1_00.6.analog-stereo";
+          };
+          "source.props" = {
+            "node.name" = "echo-cancel-source";
+            "node.description" = "Echo-cancelled microphone";
+            "priority.session" = 2000;
+          };
+          "sink.props" = {
+            "node.name" = "echo-cancel-sink";
+            "node.description" = "Echo-cancelled speakers";
+            "priority.session" = 2000;
+          };
+        };
+      }
+    ];
+  };
   # Set a higher priority, so that the headset port activates automatically
   #environment.etc."alsa-card-profile/mixer/paths/analog-input-headset-mic.conf".source =
   #  ./analog-input-headset-mic.conf;

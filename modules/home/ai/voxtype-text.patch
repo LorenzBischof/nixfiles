@@ -1,0 +1,47 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -343,6 +343,10 @@
+ path = "src/main.rs"
+ 
+ [[bin]]
++name = "voxtype-text"
++path = "src/bin/voxtype_text.rs"
++
++[[bin]]
+ name = "voxtype-osd-native"
+ path = "src/bin/voxtype_osd_native/main.rs"
+ required-features = ["osd-native"]
+--- a/src/bin/voxtype_text.rs
++++ b/src/bin/voxtype_text.rs
+@@ -0,0 +1,31 @@
++//! voxtype's text cleanup for a dictation front end of its own.
++//!
++//! Each line on stdin is one transcript, answered with one line on stdout:
++//! the text as the daemon would type it. The `[text]` section of the config
++//! decides what runs; the config is the first argument, or voxtype's own
++//! when there is none.
++
++use std::io::{self, BufRead, Write};
++use std::path::PathBuf;
++
++use voxtype::config::load_config;
++use voxtype::text::TextProcessor;
++
++fn main() -> Result<(), Box<dyn std::error::Error>> {
++    // Warnings, such as a LARD model that could not be loaded, go to stderr.
++    tracing_subscriber::fmt()
++        .with_writer(io::stderr)
++        .with_max_level(tracing::Level::WARN)
++        .init();
++
++    let path = std::env::args_os().nth(1).map(PathBuf::from);
++    let config = load_config(path.as_deref())?;
++    let processor = TextProcessor::new_for_config(&config.text, config.text_language(), &config);
++
++    let mut out = io::stdout().lock();
++    for line in io::stdin().lock().lines() {
++        writeln!(out, "{}", processor.process(&line?).replace('\n', " "))?;
++        out.flush()?;
++    }
++    Ok(())
++}

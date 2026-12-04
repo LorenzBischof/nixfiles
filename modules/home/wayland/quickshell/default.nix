@@ -478,6 +478,8 @@ let
         readonly property string fwFanctrl: ${builtins.toJSON fwFanctrl}
         readonly property string unitWatch: ${builtins.toJSON (lib.getExe unitWatch)}
         readonly property bool autoDictate: ${lib.boolToString config.my.programs.autoDictate.enable}
+        readonly property bool autoDictateVoice: ${lib.boolToString config.my.programs.autoDictate.voice.enable}
+        readonly property string autoDictateSettings: ${builtins.toJSON config.my.programs.autoDictate.settingsFile}
         // `enable` rather than `enabled`: a dirty deploy leaves the unit out,
         // which the module shows as auto-upgrade off.
         readonly property bool autoUpgrade: ${lib.boolToString osConfig.my.system.autoUpgrade.enable}

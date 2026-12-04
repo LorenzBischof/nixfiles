@@ -69,6 +69,8 @@ in
   };
   my.profiles.ai.enable = true;
   my.programs.autoDictate.enable = true;
+  my.programs.autoDictate.voice.enable = true;
+  my.programs.coordinator.enable = true;
 
   services.kanshi = {
     enable = true;
