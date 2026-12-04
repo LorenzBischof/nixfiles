@@ -16,9 +16,8 @@ let
     inherit (pkgs) codex;
     skillPackages = [
       (pkgs.callPackage ../../../packages/agent-skills { inherit (cfg) browser browserEnv; })
-      llmAgents.herdr-core
     ];
-    inherit (cfg) mcpServers plugins;
+    inherit (cfg) frontends mcpServers plugins;
     claudeSettings = cfg.claude.settings;
     claudeFlagSettings = { };
     codexConfig = cfg.codex.config;
@@ -26,7 +25,10 @@ let
   };
 in
 {
-  imports = [ ./basic-memory ];
+  imports = [
+    ./basic-memory
+    ./frontends/hc.nix
+  ];
 
   options.my.programs.agents = {
     enable = lib.mkEnableOption "Claude Code and Codex with a shared skill and plugin set";
@@ -34,6 +36,51 @@ in
       type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
       default = { };
       description = "MCP servers in Claude's .mcp.json shape; translated for Codex.";
+    };
+    frontends = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            detect = lib.mkOption {
+              type = lib.types.strMatching "[A-Za-z_][A-Za-z0-9_]*";
+              example = "HC_TERMINAL_ID";
+              description = "Environment variable set in every agent this front end starts.";
+            };
+            order = lib.mkOption {
+              type = lib.types.int;
+              default = 100;
+              description = ''
+                Front ends are checked by ascending order, then name, and the
+                first whose variable is set wins. One started from another's
+                terminal inherits that one's variable too, so the outer one
+                goes later.
+              '';
+            };
+            skills = lib.mkOption {
+              type = lib.types.listOf lib.types.package;
+              default = [ ];
+              description = ''
+                Skill packages, in nixpkgs' installAgentSkills layout, loaded
+                as the plugin `<name>` only in this front end's agents.
+              '';
+            };
+            instructions = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+              description = ''
+                What its agents load or use to start and coordinate other
+                agents, for hosts that write agent instructions.
+              '';
+            };
+          };
+        }
+      );
+      default = { };
+      description = ''
+        Apps that start and coordinate agents (Herdr, Orca, ...), each in its
+        own way. A launch gets only the skills of the front end it runs in, as
+        the others' would compete with them, and outside all of them none.
+      '';
     };
     browser = lib.mkOption {
       type = lib.types.package;

@@ -114,8 +114,14 @@ in
     ];
   };
 
-  # hc templates (`hc run bug-reviewer "…"`), linked one by one so the folder
-  # stays writable for templates still being tried out.
+  my.programs.agents.frontends.hc = {
+    # This host's hc conventions, beside the herdr-core skill.
+    skills = [ (pkgs.linkFarm "hc-conventions-skill" { "share/skills/vps" = ./skills; }) ];
+    instructions = "you are in a herdr-core (`hc`) terminal. Load `hc:herdr-core` and this host's `hc:hc-conventions`.";
+  };
+
+  # The helper roles as hc templates (`hc run bug-reviewer "…"`), linked one
+  # by one so the folder stays writable for templates still being tried out.
   systemd.tmpfiles.rules =
     let
       inherit (agentUser) name group;
@@ -126,8 +132,8 @@ in
       "d ${home}/.config/herdr-core/templates 0755 ${name} ${group} -"
     ]
     ++ map (
-      role: "L+ ${home}/.config/herdr-core/templates/${role} - - - - ${../../hc-templates + "/${role}"}"
-    ) (lib.attrNames (builtins.readDir ../../hc-templates));
+      role: "L+ ${home}/.config/herdr-core/templates/${role} - - - - ${../../agent-roles + "/${role}"}"
+    ) (lib.attrNames (builtins.readDir ../../agent-roles));
 
   # A system service running as the agent, so my.services lets only nginx
   # reach its port; it reaches hc's sockets and user manager as the agents do.

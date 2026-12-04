@@ -1,5 +1,6 @@
 {
   config,
+  lib,
   pkgs,
   inputs,
   ...
@@ -78,11 +79,22 @@ let
     '';
   };
 
+  # The agent instructions, with a line per front end that says how its
+  # agents start and coordinate others.
+  instructions = pkgs.replaceVars ./agent-instructions.md {
+    # In the order the wrappers check them.
+    frontends = lib.concatMapStrings (f: "- When `${f.detect}` is set: ${f.instructions}\n") (
+      lib.sortOn (f: f.order) (
+        lib.filter (f: f.instructions != "") (lib.attrValues config.my.programs.agents.frontends)
+      )
+    );
+  };
+
   # Waits for the user to open the PR from a compare link the agent gave them,
   # then for its checks and CodeRabbit's review, and prints the path of a file
   # with CodeRabbit's comments and gh's check table once at the end. Run from
-  # the clone, after pushing BRANCH to the `fork` remote. Agents start it with
-  # hc-run-hidden and wait for it (see agent-instructions.md).
+  # the clone, after pushing BRANCH to the `fork` remote. Agents run it in the
+  # background through their front end (see agent-instructions.md).
   prWatch = pkgs.writeShellApplication {
     name = "pr-watch";
     runtimeInputs = [
@@ -462,7 +474,13 @@ in
     "d /home/${user}/.config/git 0755 ${user} ${config.users.users.${user}.group} -"
     "d /home/${user}/.codex 0700 ${user} ${config.users.users.${user}.group} -"
     "L+ /home/${user}/.config/git/config - - - - ${gitConfig}"
-    "L+ /home/${user}/CLAUDE.md - - - - ${./agent-instructions.md}"
-    "L+ /home/${user}/.codex/AGENTS.md - - - - ${./agent-instructions.md}"
-  ];
+    "L+ /home/${user}/CLAUDE.md - - - - ${instructions}"
+    "L+ /home/${user}/.codex/AGENTS.md - - - - ${instructions}"
+    # The helper roles (agent-instructions.md), linked one by one so the
+    # folder stays writable for roles still being tried out.
+    "d /home/${user}/.config/agent-roles 0755 ${user} ${config.users.users.${user}.group} -"
+  ]
+  ++ map (
+    role: "L+ /home/${user}/.config/agent-roles/${role} - - - - ${./agent-roles + "/${role}"}"
+  ) (lib.attrNames (builtins.readDir ./agent-roles));
 }
