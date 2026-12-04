@@ -29,6 +29,7 @@ in
     ./basic-memory
     ./frontends/hc.nix
     ./frontends/orca.nix
+    ./frontends/t3code.nix
   ];
 
   options.my.programs.agents = {

@@ -5,5 +5,6 @@
   imports = [
     ./herdr
     ./orca
+    ./t3code
   ];
 }
