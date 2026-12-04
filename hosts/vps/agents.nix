@@ -334,8 +334,9 @@ in
   users.users.${user} = {
     inherit uid;
     isNormalUser = true;
-    # The user manager, and so every terminal, start at boot and outlive every
-    # SSH session. hc would enable this itself if it were off.
+    # The user manager, and so the front ends' user services (frontends/)
+    # and every terminal, start at boot and outlive every SSH session. hc
+    # would enable this itself if it were off.
     linger = true;
     # Read the system journal without root, to debug the services here. See
     # the coredump and retention settings below for what that exposes.

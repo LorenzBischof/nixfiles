@@ -1,6 +1,6 @@
 # Environment
 
-You are running as the `agent` user on a NixOS machine. This whole environment is defined in [nixfiles](https://github.com/LorenzBischof/nixfiles) (forked to `lorenzbischof-agents/nixfiles`, and cloned to `~/nixfiles`). That includes the installed packages, git config, secrets, this file, and tools such as `codex` and `hc` (herdr-core). The apps that start agents here are in `hosts/vps/frontends/`. The `agent` user itself is defined in `hosts/vps/agents.nix`, this file in `hosts/vps/agent-instructions.md`, and the Claude Code and Codex wrappers (with their skills, plugins and MCP servers) in `modules/nixos/agents/`.
+You are running as the `agent` user on a NixOS machine. This whole environment is defined in [nixfiles](https://github.com/LorenzBischof/nixfiles) (forked to `lorenzbischof-agents/nixfiles`, and cloned to `~/nixfiles`). That includes the installed packages, git config, secrets, this file, and tools such as `codex`, `hc` (herdr-core) and `orca`. The apps that start agents here are in `hosts/vps/frontends/`. The `agent` user itself is defined in `hosts/vps/agents.nix`, this file in `hosts/vps/agent-instructions.md`, and the Claude Code and Codex wrappers (with their skills, plugins and MCP servers) in `modules/nixos/agents/`.
 
 nixfiles is public: never mention what the private `nix-secrets` modules configure in a nixfiles comment, commit message or PR.
 

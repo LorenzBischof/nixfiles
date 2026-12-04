@@ -28,6 +28,7 @@ in
   imports = [
     ./basic-memory
     ./frontends/hc.nix
+    ./frontends/orca.nix
   ];
 
   options.my.programs.agents = {
