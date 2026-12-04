@@ -12,6 +12,7 @@
     ./common.nix
     ./llm-agents.nix
     ./services.nix
+    ./t3code.nix
     ./monitoring-client.nix
     ./nginx.nix
     ./nixpkgs-age-monitor.nix
