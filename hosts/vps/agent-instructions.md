@@ -118,7 +118,7 @@ Right before pushing to an existing PR's branch or running `gh pr edit` on it, c
 
 ### After giving a compare link
 
-Don't stop at the link. From the clone, watch for the PR in the background: `pr-watch OWNER/REPO BRANCH` waits up to 2 hours for the user to open it, for its checks to finish and for CodeRabbit's review, then prints the path of a file with the review comments and gh's check table once. Run it as a background command and wait for it.
+Don't stop at the link. From the clone, watch for the PR in the background: `pr-watch OWNER/REPO BRANCH` waits for the user to open it, for its checks to finish and for CodeRabbit's review, then prints the path of a file with the review comments and gh's check table once. Run it as a background command and wait for it (in Codex, poll it with `yield_time_ms` 300000; each poll is a turn).
 
 When `pr-watch` exits, tell the user the result. If it stopped on a gh error (network, rate limit), start it again. For a failed GitHub Actions check, the link ends in `/actions/runs/RUN/job/JOB`: read its log with `gh run view -R OWNER/REPO --job JOB --log-failed`, find the cause and propose a fix. Push the fix only to a fork of a `LorenzBischof` repo; for anyone else's repo, show the change and wait for the user to say push.
 
