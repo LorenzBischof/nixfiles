@@ -322,6 +322,18 @@
     };
   };
 
+  # A Secret Service for apps that refuse to store credentials without one
+  # (T3 Code's desktop app). Logging in at greetd, whose PAM stack includes
+  # login's, unlocks it with the login password. A fingerprint login leaves it
+  # locked, so the first app to need it asks for the password. Log in with the
+  # password once before anything uses it: otherwise that prompt creates a
+  # separate default keyring that login never unlocks. The keyring keeps the
+  # password it was created with: after changing the login password, change
+  # its password to match (`nix-shell -p seahorse`). Its SSH agent, which
+  # nixpkgs enables along with it, stays off: ssh talks to the YubiKey directly.
+  services.gnome.gnome-keyring.enable = true;
+  services.gnome.gcr-ssh-agent.enable = false;
+
   programs = {
     nix-index-database.comma.enable = true;
     command-not-found.enable = false;
