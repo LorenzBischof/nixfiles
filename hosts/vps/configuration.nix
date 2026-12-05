@@ -16,6 +16,7 @@
     ./open-webui.nix
     ./mcp.nix
     ./agents.nix
+    ./jane.nix
     ./hc
     ./t3code
     ../../modules/nixos
