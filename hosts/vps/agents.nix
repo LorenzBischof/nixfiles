@@ -82,7 +82,9 @@ let
   # then for its checks and CodeRabbit's review, and prints the path of a file
   # with CodeRabbit's comments and gh's check table once at the end. Run from
   # the clone, after pushing BRANCH to the `fork` remote. Agents run it as a
-  # background command and wait for it (see agent-instructions.md).
+  # background command and wait for it (see agent-instructions.md). A run
+  # stops after 25 minutes with what it still waits for, so the agent's turn
+  # keeps its prompt cache warm, and the agent runs it again.
   prWatch = pkgs.writeShellApplication {
     name = "pr-watch";
     runtimeInputs = [
@@ -92,9 +94,13 @@ let
     ];
     text = ''
       repo=$1 branch=$2
-      end=$((SECONDS + 7200))
-      # Waits a minute, or past the 2h deadline prints $1 and gives up.
-      tick() { [ "$SECONDS" -lt "$end" ] || { echo "$1"; exit 1; }; sleep 60; }
+      end=$((SECONDS + 1500))
+      waiting() {
+        echo "still waiting: $1. Run pr-watch $repo $branch again; after about 2 hours of this, tell the user instead."
+        exit 75
+      }
+      # Waits a minute, or past the end stops.
+      tick() { [ "$SECONDS" -lt "$end" ] || waiting "$1"; sleep 60; }
       # gh calls stay out of conditions: an error ends the watch with gh's
       # message rather than passing for "not yet".
       while :; do
@@ -106,7 +112,7 @@ let
         n=$(gh pr list -R "$repo" --head "$branch" --state all --json number,headRefOid \
           -q "first(.[] | select(.headRefOid == \"$sha\") | .number) // empty")
         [ -z "$n" ] || break
-        tick "no PR opened within 2h"
+        tick "no PR opened yet"
       done
       echo "https://github.com/$repo/pull/$n"
       # Checks register up to half a minute after each push, one workflow or
@@ -133,7 +139,7 @@ let
             sleep 60
           done
         fi
-        [ "$SECONDS" -lt "$end" ] || break
+        [ "$SECONDS" -lt "$end" ] || waiting "checks still running"
       done
       # Only CodeRabbit's comments: anyone can write a comment, but no user
       # account can take a `[bot]` login.
@@ -154,6 +160,7 @@ let
         [ -n "$comments" ] || [ "$SECONDS" -lt "$((start + 600))" ] || break
         sleep 60
       done
+      [ -n "$reviewed$limited" ] || [ "$SECONDS" -lt "$end" ] || waiting "no CodeRabbit review yet"
       # The notice sits in a summary comment CodeRabbit edits in place, so it
       # can be left over from an earlier push.
       [ -n "$reviewed" ] || [ -z "$limited" ] || echo "CodeRabbit is out of reviews: $limited"
