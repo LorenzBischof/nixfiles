@@ -11,8 +11,9 @@ let
   user = "agent";
   # Pinned so the slice below can name it.
   uid = 1001;
-  # The Xvfb display below, and the cookie that keeps it the agent's.
-  xDisplay = ":99";
+  # The Xvfb display below (TCP only, see there), and the cookie that keeps
+  # it the agent's.
+  xDisplay = "127.0.0.1:99";
   xAuthority = "/run/user/${toString uid}/xvfb.auth";
 
   # Answers cookie banners in the agents' browser: see there.
@@ -349,17 +350,17 @@ in
   # The agents are most of what this box (4 cores, 23G, no swap) is for, so
   # they may use nearly all of it - but a runaway agent must not starve the
   # services beside it (cook-server, galaxus-mcp, nginx, which together need
-  # about 1G). The memory ceiling leaves those ~3G; the low CPU and IO weights
-  # let agents use every core when the box is idle and make them yield the
-  # moment another service wants it. A cap at 6G once throttled the slice so
-  # hard that hc stopped answering with ~10 Claude sessions open, each with
-  # its own basic-memory MCP. On the whole slice rather than a unit, because
-  # hc creates its units at runtime.
+  # about 1G). With jane's 4G (jane.nix), the memory ceiling leaves those ~3G;
+  # the low CPU and IO weights let agents use every core when the box is idle
+  # and make them yield the moment another service wants it. A cap at 6G once
+  # throttled the slice so hard that hc stopped answering with ~10 Claude
+  # sessions open, each with its own basic-memory MCP. On the whole slice
+  # rather than a unit, because hc creates its units at runtime.
   systemd.slices."user-${toString uid}" = {
     overrideStrategy = "asDropin";
     sliceConfig = {
-      MemoryHigh = "19G";
-      MemoryMax = "20G";
+      MemoryHigh = "15G";
+      MemoryMax = "16G";
       TasksMax = 4096;
       CPUWeight = 20;
       IOWeight = 20;
@@ -369,11 +370,9 @@ in
   # A display for headed browsers: shops answer headless Chromium with a
   # CAPTCHA where a headed one loads. Xvfb rather than a headless Wayland
   # compositor, as it is what Playwright documents for headed runs on Linux.
-  # Any local user can reach an X socket, so a cookie in the agent's runtime
-  # directory keeps the display, and the sessions in it, the agent's. The
-  # cookie doesn't stop another user from taking :99 first and posing as the
-  # server; that needs a local account acting before Xvfb starts, and the only
-  # other one able to is lbischof, who is root anyway.
+  # TCP only, on port 6099, which jane may not bind (jane.nix): any account
+  # could claim the local X sockets while Xvfb is down and collect the
+  # browsers' cookie. A private /tmp keeps its lock file out of reach.
   systemd.user.services.xvfb = {
     description = "Xvfb display for the agents' headed browsers";
     wantedBy = [ "default.target" ];
@@ -388,8 +387,9 @@ in
       xauth -q -f ${xAuthority} add ${xDisplay} . "$(mcookie)"
     '';
     serviceConfig = {
-      ExecStart = "${pkgs.xvfb}/bin/Xvfb ${xDisplay} -auth ${xAuthority}";
+      ExecStart = "${pkgs.xvfb}/bin/Xvfb :99 -auth ${xAuthority} -nolisten unix -nolisten local -listen tcp";
       Restart = "on-failure";
+      PrivateTmp = true;
     };
   };
 

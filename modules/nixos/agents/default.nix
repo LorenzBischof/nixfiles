@@ -50,7 +50,7 @@ in
       type = lib.types.attrsOf lib.types.str;
       default = { };
       example = {
-        DISPLAY = ":99";
+        DISPLAY = "127.0.0.1:99";
         PLAYWRIGHT_MCP_HEADLESS = "false";
       };
       description = "Environment playwright-cli runs with.";
