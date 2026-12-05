@@ -1,4 +1,4 @@
-# Our skills and playwright-cli's, with the helpers they call in bin/.
+# Our skills, with the helpers they call in bin/.
 {
   lib,
   stdenvNoCC,
@@ -7,11 +7,6 @@
   writeShellApplication,
   gh,
   gnugrep,
-  nodejs,
-  playwright,
-  chromium,
-  browser ? chromium,
-  browserEnv ? { },
 }:
 let
   workLogExtract = writers.writePython3Bin "work-log-extract" {
@@ -28,16 +23,6 @@ let
     ];
     text = builtins.readFile ./nixpkgs-review-gha/review.sh;
   };
-  # nixpkgs' playwright-core ships the agent CLI and its matching skill.
-  playwrightCli = writeShellApplication {
-    name = "playwright-cli";
-    runtimeInputs = [ nodejs ];
-    text = ''
-      export PLAYWRIGHT_MCP_EXECUTABLE_PATH=${lib.getExe browser}
-      ${lib.concatLines (lib.mapAttrsToList (n: v: "export ${n}=${lib.escapeShellArg v}") browserEnv)}
-      exec node ${playwright}/cli.js cli "$@"
-    '';
-  };
 in
 stdenvNoCC.mkDerivation {
   pname = "nixfiles";
@@ -48,9 +33,8 @@ stdenvNoCC.mkDerivation {
   dontBuild = true;
   installPhase = ''
     runHook preInstall
-    installSkill ${playwright}/lib/tools/skills/playwright-cli
     mkdir -p $out/bin
-    ln -s ${lib.getExe workLogExtract} ${lib.getExe nixpkgsReviewGha} ${lib.getExe playwrightCli} $out/bin/
+    ln -s ${lib.getExe workLogExtract} ${lib.getExe nixpkgsReviewGha} $out/bin/
     runHook postInstall
   '';
 }

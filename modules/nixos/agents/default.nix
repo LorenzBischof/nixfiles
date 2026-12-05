@@ -15,9 +15,14 @@ let
     claude-code = llmAgents.claude-code;
     inherit (pkgs) codex;
     skillPackages = [
-      (pkgs.callPackage ../../../packages/agent-skills { inherit (cfg) browser browserEnv; })
+      (pkgs.callPackage ../../../packages/agent-skills { })
     ];
-    hcSkillPackages = [ llmAgents.herdr-core ];
+    # T3 Code sessions have T3's own browser, so playwright-cli's skill is
+    # only for hc terminals, which don't.
+    hcSkillPackages = [
+      llmAgents.herdr-core
+      (pkgs.callPackage ../../../packages/playwright-cli-skill { inherit (cfg) browser browserEnv; })
+    ];
     inherit (cfg) mcpServers plugins;
     claudeSettings = cfg.claude.settings;
     claudeFlagSettings = { };
