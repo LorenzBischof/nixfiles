@@ -10,7 +10,11 @@
   inputs,
   ...
 }:
-
+let
+  # The tailnet address the Tailscale operator gives the Gateway of the k3s
+  # playground on vps; see the dnsmasq file below. null until it exists.
+  vpsClusterIngress = null;
+in
 {
   imports = [
     ./hardware-configuration.nix
@@ -161,6 +165,17 @@
   environment.etc."NetworkManager/dnsmasq.d/talos.conf".text = ''
     address=/talos/${config._module.args.talosIngressVip}
   '';
+
+  # The same shape for the cluster on vps (hosts/vps/k3s.nix): one wildcard
+  # name, and its Gateway demuxes by Host header. Tailscale assigns that
+  # address when the operator first creates the proxy, so read it off
+  # `tailscale status` once; it is stable after that, and until it is set
+  # nothing resolves rather than resolving somewhere wrong.
+  environment.etc."NetworkManager/dnsmasq.d/vps-k3s.conf" = lib.mkIf (vpsClusterIngress != null) {
+    text = ''
+      address=/k3s.${secrets.vps-domain}/${vpsClusterIngress}
+    '';
+  };
 
   # The PAM service the quickshell lock screen authenticates against
   # (modules/home/wayland/quickshell/qml/LockScreen.qml). home-manager cannot
