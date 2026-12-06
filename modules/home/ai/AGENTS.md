@@ -65,15 +65,3 @@ Treat past decisions as conclusions based on the evidence available then. When
 new information challenges their assumptions or reveals an alternative they did
 not consider, reassess the decision and update its record with the new evidence
 and outcome.
-
-## Basic Memory
-
-Follow upstream Basic Memory guidance and keep all upstream skills available.
-
-Before proposing an experiment or deciding between variants, search the graph
-for the topic and follow the Relations of the task the session is actually
-working on; the active-task list spans projects, so an unrelated task's links
-are noise. Read a note's provenance markers rather than its tone — observations
-separate what was measured from what is unverified or open, and a measured fact
-holds only for the versions the note records; against anything newer it is a
-hypothesis.
