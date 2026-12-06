@@ -43,11 +43,20 @@ in
 
   systemd.services.k3s-wildcard-cert = {
     description = "Hand the cluster its wildcard certificate";
-    after = [ "k3s.service" ];
+    # Ordered after the certificate too, or the first run pushes the
+    # self-signed placeholder ACME leaves until lego has answered.
+    after = [
+      "k3s.service"
+      "acme-${domain}.service"
+    ];
     requires = [ "k3s.service" ];
     wantedBy = [ "multi-user.target" ];
     serviceConfig = {
       Type = "oneshot";
+      # reloadServices above is `systemctl try-reload-or-restart`, which does
+      # nothing to an inactive unit: without this the Secret would keep the
+      # certificate from the first run for ever.
+      RemainAfterExit = true;
       ExecStart = sync;
       # The apiserver answers a while after k3s starts, and lego may not have
       # written the certificate yet. Far enough apart to never trip the start
