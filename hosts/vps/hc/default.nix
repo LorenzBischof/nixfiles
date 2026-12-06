@@ -20,20 +20,7 @@ let
   # units itself through systemd-run. herdr's server instead holds every pane
   # in its one process, and under a systemd unit its upgrade path kills them
   # all - https://github.com/herdrdev/herdr/issues/4972.
-  ovis = llmAgents.ovis.override {
-    runtime = "herdr-core";
-    # TODO: chat mode shows no prompt cache state. The patch reads until
-    # when the Claude prompt cache stays warm from the transcript, beside the
-    # context ring it already reads there, and shows that time next to the ring,
-    # or a warning once the cache has gone cold.
-    # No upstream issue or PR (none on devswha/ovis as of 2026-12). Drop once
-    # ovis shows the cache state itself.
-    ovis-unwrapped = llmAgents.ovis.unwrapped.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ [
-        ./ovis-cache-mark.patch
-      ];
-    });
-  };
+  ovis = llmAgents.ovis.override { runtime = "herdr-core"; };
   port = 7317;
 in
 {
