@@ -31,7 +31,6 @@ in
   programs.firefox.profiles.default.settings."network.lna.skip-domains" = secrets.vps-domain;
 
   my.programs.git.enable = true;
-  my.programs.herdr.enable = true;
   my.profiles.ai.enable = true;
   my.programs.autoDictate.enable = true;
   my.programs.foot.urgentNtfyTopic = secrets.ntfy-alertmanager;
