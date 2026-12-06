@@ -65,3 +65,10 @@ Treat past decisions as conclusions based on the evidence available then. When
 new information challenges their assumptions or reveals an alternative they did
 not consider, reassess the decision and update its record with the new evidence
 and outcome.
+
+## Basic Memory
+
+The graph lives on the vps, for the `agent` user, and framework has none of it:
+to search or update the notes from here, delegate to the vps linked environment,
+where the child agent has the graph, its MCP server and the `bm` CLI. Work
+belongs on the vps anyway; framework is only a fallback.
