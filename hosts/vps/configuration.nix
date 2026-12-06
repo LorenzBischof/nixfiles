@@ -17,6 +17,7 @@
     ./mcp.nix
     ./agents.nix
     ./jane.nix
+    ./k3s.nix
     ./hc
     ./t3code
     ../../modules/nixos
