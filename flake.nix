@@ -259,6 +259,7 @@
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           services = import ./tests/services.nix { pkgs = pkgsFor.${system}; };
           private-egress = import ./tests/private-egress.nix { pkgs = pkgsFor.${system}; };
+          k3s = import ./tests/k3s.nix { pkgs = pkgsFor.${system}; };
         }
       );
       packages = forAllSystems (
