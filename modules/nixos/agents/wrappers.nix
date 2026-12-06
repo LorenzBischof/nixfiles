@@ -30,9 +30,6 @@
   mcpServers,
   # Top-level keys owned in $CLAUDE_CONFIG_DIR/settings.json.
   claudeSettings,
-  # Passed as --settings, above every settings file. Only for what must differ
-  # per wrapper while ~/.claude is shared, like the bwrap wrappers' sandbox.
-  claudeFlagSettings,
   # Codex merges each top-level key into the user's table of that name (0.169).
   codexConfig,
   # File under $CODEX_HOME -> top-level keys owned in it.
@@ -154,13 +151,13 @@ let
   codexPluginsArg =
     hc: "plugins=${toToml (lib.recursiveUpdate codexSettings.plugins { "hc@${name}".enabled = hc; })}";
 
-  # --mcp-config takes several values; --settings after it ends the list, so a
-  # prompt is not read as one.
+  # --mcp-config takes several values; an empty --settings after it ends the
+  # list, so a prompt is not read as one.
   claudeArgs = [
     "--mcp-config"
     (builtins.toJSON { inherit mcpServers; })
     "--settings"
-    (builtins.toJSON claudeFlagSettings)
+    "{}"
   ]
   ++ lib.concatMap (dir: [
     "--plugin-dir"

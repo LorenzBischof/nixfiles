@@ -25,7 +25,6 @@ let
     ];
     inherit (cfg) mcpServers plugins;
     claudeSettings = cfg.claude.settings;
-    claudeFlagSettings = { };
     codexConfig = cfg.codex.config;
     codexOwnedSettings = cfg.codex.ownedSettings;
   };
@@ -83,12 +82,6 @@ in
         JSON files under ~/.codex -> their top-level keys that Nix owns, merged
         at launch the way claude.settings is.
       '';
-    };
-    wrappers = lib.mkOption {
-      readOnly = true;
-      internal = true;
-      default = wrappers;
-      description = "The claude and codex wrappers, for `.override` by sandboxing wrappers.";
     };
   };
 
