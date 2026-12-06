@@ -409,8 +409,6 @@ in
     # Local to this host over stdio, with no network service: the graph lives
     # in ~agent/basic-memory and only the agents here use it. A shared server
     # was tried and reverted (2026-11-13) for its unauthenticated REST API.
-    # No scheduled reflection: `reflect.user = null` (the default) leaves the
-    # graph to be consolidated another way, decided 2026-12-05.
     basicMemory.enable = true;
     mcpServers = {
       cooklang = {
