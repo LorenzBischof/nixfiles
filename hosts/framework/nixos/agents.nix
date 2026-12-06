@@ -22,13 +22,6 @@ in
   my.programs.agents = {
     enable = true;
     browser = pkgs.google-chrome;
-    # The notes follow the laptop through the syncthing folder shared with nas;
-    # the SQLite index and config stay local in ~/.basic-memory, since the index
-    # rebuilds from the markdown and syncing it would only produce conflicts.
-    basicMemory = {
-      enable = true;
-      notesDir = "files-lo/memory";
-    };
     codex.config = {
       notify = [ (lib.getExe codexNotify) ];
       sandbox_mode = "workspace-write";
