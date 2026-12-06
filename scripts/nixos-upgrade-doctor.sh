@@ -32,11 +32,11 @@ report() { echo "$1"; [ -n "${2:-}" ] && echo "  ↳ $2"; [ -n "${3:-}" ] && ech
 # probe <snippet> — run a shell snippet on the target: locally, or over SSH.
 probe() { if [ "$islocal" = 1 ]; then bash -c "$1"; else ssh "$host" "$1"; fi; }
 
-# ---- sandbox gate: inside claude-bwrap, PID 1 is bwrap and SSH cannot work ----
+# ---- sandbox gate: inside the bwrap sandbox, PID 1 is bwrap and SSH fails ----
 # Only blocks the remote path; local mode needs no SSH.
 if [ -z "$rev" ] && [ "$islocal" = 0 ] && tr '\0' ' ' < /proc/1/cmdline 2>/dev/null | grep -q '\bbwrap\b'; then
-  echo "BLOCKED: running inside the claude-bwrap sandbox — no ~/.ssh config/known_hosts/agent, so SSH fails."
-  echo "  Fix: relaunch the plain 'claude' binary (not claude-bwrap), then re-run."
+  echo "BLOCKED: running inside the sandbox, where SSH fails."
+  echo "  Fix: re-run with the sandbox disabled."
   echo "  Or skip SSH:  scripts/nixos-upgrade-doctor.sh --rev <deployed-sha> $host"
   exit 3
 fi

@@ -22,11 +22,10 @@ just upgrade-doctor nas          # or vps — over SSH
 It prints a short narrative: what's deployed (hash + message), what happened to it,
 and the fix. Usually that's the whole answer.
 
-- **Remote hosts need a non-sandboxed claude.** The local (no-arg) form needs no
-  SSH. For a remote host, the `claude-bwrap` sandbox (`modules/home/ai/default.nix`)
-  gives `~/.ssh` no config/known_hosts/agent, so SSH fails and the script exits 3.
-  Relaunch the plain `claude` binary (not `claude-bwrap`) and re-run. To analyse a
-  known rev without SSH: `scripts/nixos-upgrade-doctor.sh --rev <sha> <host>`.
+- **Remote hosts need the sandbox disabled.** The local (no-arg) form needs no
+  SSH. For a remote host, SSH fails inside the sandbox and the script exits 3, so
+  run it with the sandbox disabled. To analyse a known rev without SSH:
+  `scripts/nixos-upgrade-doctor.sh --rev <sha> <host>`.
 
 ## When the output is unclear
 
