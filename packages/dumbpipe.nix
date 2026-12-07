@@ -17,16 +17,16 @@
 
 dumbpipe.overrideAttrs (
   finalAttrs: _: {
-    version = "0.40.2";
+    version = "0.40.3";
     src = fetchFromGitHub {
       owner = "n0-computer";
       repo = "dumbpipe";
       tag = "v${finalAttrs.version}";
-      hash = "sha256-/TEc0l2PpGgF17FQwpcSKhyLm3lsLY/9X8Ar7Jy3S9s=";
+      hash = "sha256-YeHU9zOJNP/dA9/YACPupUtKf1Am5oLrBldrlCCuE14=";
     };
     cargoDeps = rustPlatform.fetchCargoVendor {
       inherit (finalAttrs) src;
-      hash = "sha256-RXiYFMfH9SaTXf6MbwPJCl4JkGphfMUdUtOLyoZ1hNI=";
+      hash = "sha256-2Mj6ZABF0NaSKb4E4O08tqK4i+JQXJPx0+KFTr95nT8=";
     };
   }
 )
