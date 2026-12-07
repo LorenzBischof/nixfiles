@@ -48,6 +48,9 @@ in
         ${s.user}.packages = [
           # For `t3 pair` and `t3 auth`.
           t3code
+          # T3's GitLab integration runs glab. Sign in with `glab auth login`
+          # as the server's user; every agent of that user can read the token.
+          pkgs.glab
         ];
       }) servers
     );
