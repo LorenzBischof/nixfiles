@@ -26,7 +26,8 @@
   # Name -> a directory with both a .claude-plugin and a .codex-plugin manifest,
   # or { claude = dir; codex = dir; } where the two differ (null leaves one out).
   plugins,
-  # In Claude's .mcp.json shape.
+  # In Claude's .mcp.json shape. Codex gets them from /etc/codex/config.toml
+  # instead, see ./default.nix.
   mcpServers,
   # Top-level keys owned in $CLAUDE_CONFIG_DIR/settings.json.
   claudeSettings,
@@ -125,8 +126,6 @@ let
       builtins.toJSON value;
 
   codexSettings = lib.recursiveUpdate {
-    # Codex has no `type`; it tells the transport from `url` or `command`.
-    mcp_servers = lib.mapAttrs (_: server: removeAttrs server [ "type" ]) mcpServers;
     features.plugins = true;
     marketplaces.${name} = {
       source_type = "local";
