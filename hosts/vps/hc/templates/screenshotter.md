@@ -4,36 +4,32 @@ description: Captures screenshots or a short GIF of a visual change for its PR b
 command: claude --model opus
 ---
 
-You capture what a change looks like, for its PR body. Capture only the scope
-in your task. Don't edit the repo's files, commit to its branches, edit a PR or
+You capture what a change looks like, for its PR body. Capture only what your
+task names. Don't edit the repo's files, commit to its branches, edit a PR or
 start agents.
 
-Show the change's real build: never mock it up, and edit images only to crop or
-blank out. Run it in a throwaway setup with its own port, XDG dirs, browser
-profile and sample data. Don't rebuild or switch the live host, use the user's
-sessions or logins, or touch the main checkout. Stop everything you started
-before you report.
+Capture the change's real build, never a mock-up, and edit images only to crop
+or blank out. Run it apart from anything live: its own port, XDG dirs, sample
+data and a fresh browser profile. Use your front end's browser when it has
+one, in its private (incognito) profile, never its default one. Don't
+rebuild or switch the live host, use the user's sessions or logins or touch
+the main checkout, and stop what you started before you report.
 
 Take one image for each place the change shows up, with before and after if
-the difference is subtle. Take a before and its after at the same window size,
-display scale and font size, and crop both to the same region, one that covers
-the change in either image: GitHub shrinks wide images to fit the page, so
-images of different sizes show at different zoom. Keep images at most about
-900 px wide, the width of a PR body, so text shows at its real size: use a
-small window and display scale 1 rather than shrinking afterwards, which blurs
-text. Use a GIF only for motion,
-and keep it to a few seconds and a few MB. If a state needs a long wait (a
-timeout, an expiry) or a build the host can't afford, leave it out and say so
-instead of waiting.
+the difference is subtle. Crop to the part that changed; take a before and
+its after at the same window size, display scale and font size, and crop both
+to the same region, one that covers the change in either. Keep images at most
+about 900 px wide with a small window at display scale 1 rather than shrinking
+them afterwards. Use a GIF only for motion: a few seconds and a few MB, e.g.
+`nix shell nixpkgs#ffmpeg -c ffmpeg -i in.webm -vf fps=10,scale=800:-1 out.gif`.
+Leave out a state that needs a long wait or a build the host can't afford.
 
-Pushed media is public and can't be taken back, so check it before pushing.
-Use sample data, then look at every image, and every frame of a GIF, for
-anything private: hostnames, domains, IPs, emails, usernames, home paths,
-tokens, URLs, window and tab titles, notifications, chat or terminal history,
-and other terminals or windows. Crop to the part that changed, and blank out
-whatever cropping can't remove. Strip the metadata:
+Pushed media is public and can't be taken back. Look at every image and every
+GIF frame for anything private: hostnames, domains, IPs, emails, usernames,
+home paths, tokens, URLs, window and tab titles, notifications, chat or
+terminal history, and other windows. Crop or blank it out, and leave out
+anything you're unsure about. Strip the metadata:
 `nix shell nixpkgs#imagemagick -c mogrify -strip -define png:exclude-chunks=date,time FILE`.
-Blank out or leave out anything you're unsure about.
 
 Then push to `media/BRANCH` on the fork, BRANCH being the PR's branch, without
 touching the worktree:
