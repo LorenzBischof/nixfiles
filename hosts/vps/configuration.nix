@@ -32,7 +32,9 @@
 
   my.system.autoUpgrade = {
     enable = true;
-    dates = "hourly";
+    # Agent instruction and skill changes go live soon after a merge. The
+    # no-op check is one GitHub API call.
+    dates = "*:0/10";
     flake = "github:LorenzBischof/nixfiles";
   };
 
