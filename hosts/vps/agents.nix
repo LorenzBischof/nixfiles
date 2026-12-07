@@ -1,5 +1,6 @@
 {
   config,
+  lib,
   pkgs,
   inputs,
   ...
@@ -258,7 +259,8 @@ in
     extraGroups = [ "systemd-journal" ];
     openssh.authorizedKeys.keys = config.users.users.lbischof.openssh.authorizedKeys.keys;
     packages = [
-      gh
+      # Over the plain gh ./t3code installs for every T3 user.
+      (lib.hiPrio gh)
       prWatch
       ghaVm
       pkgs.git
