@@ -22,14 +22,18 @@ let
   name = "wildcard-tls";
   user = "agent";
   kubectl = "${pkgs.kubectl}/bin/kubectl";
-  # The create-or-update kubectl has no single verb for.
+  # The create-or-update kubectl has no single verb for. The Secret is applied
+  # server-side: a client-side apply copies the whole object, key included,
+  # into the last-applied-configuration annotation, where anything that shows
+  # metadata but hides .data would print it.
   sync = pkgs.writeShellScript "k3s-wildcard-cert" ''
     set -euo pipefail
     ${kubectl} create namespace ${namespace} --dry-run=client -o yaml | ${kubectl} apply -f -
     ${kubectl} -n ${namespace} create secret tls ${name} \
       --cert="$CREDENTIALS_DIRECTORY/cert" \
       --key="$CREDENTIALS_DIRECTORY/key" \
-      --dry-run=client -o yaml | ${kubectl} apply -f -
+      --dry-run=client -o yaml \
+      | ${kubectl} apply --server-side --force-conflicts --field-manager=k3s-wildcard-cert -f -
   '';
 in
 {
