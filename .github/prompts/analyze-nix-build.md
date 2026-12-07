@@ -288,7 +288,7 @@ failed** — a leaf package, usually — not the host closure that contains it:
 
 ```
 nix eval .#nixosConfigurations.framework.config.system.build.toplevel.drvPath
-nix build .#packages.x86_64-linux.cook-cli-server
+nix build .#packages.x86_64-linux.cooklang-mcp
 ```
 
 This job substitutes only from `cache.nixos.org`, so a host toplevel is minutes

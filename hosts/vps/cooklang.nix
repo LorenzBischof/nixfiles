@@ -17,7 +17,6 @@ let
   uiPort = 9080;
 
   cooklang-mcp = pkgs.callPackage ../../packages/cooklang-mcp { };
-  cook-cli-server = pkgs.callPackage ../../packages/cook-cli-server.nix { };
 
   # A static user, deliberately not DynamicUser: `cook server` owns the
   # collection and the shopping list it keeps beside it, and a per-activation
@@ -58,7 +57,7 @@ in
     serviceConfig = {
       # Since 0.38 the server 403s any Host that is not localhost or an IP, so
       # the proxied name has to be named here or the whole UI is refused.
-      ExecStart = "${cook-cli-server}/bin/cook server --port ${toString uiPort} --cors-origin https://${uiDomain} ${collection}";
+      ExecStart = "${pkgs.cook-cli}/bin/cook server --port ${toString uiPort} --cors-origin https://${uiDomain} ${collection}";
       User = user;
       Group = user;
       WorkingDirectory = collection;
