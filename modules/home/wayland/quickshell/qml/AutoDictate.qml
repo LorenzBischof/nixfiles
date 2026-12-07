@@ -15,7 +15,7 @@ BarModule {
     readonly property bool running: root.activeState === "active" || root.activeState === "activating" || root.activeState === "reloading"
     readonly property bool recording: root.activeState === "active" && root.unit?.status === "recording"
 
-    visible: Config.autoDictateWatch !== ""
+    visible: Config.autoDictate
     buttons: Qt.LeftButton
 
     // One glyph for starting, listening and recording, so the icon itself never
@@ -81,8 +81,8 @@ BarModule {
     Process {
         id: watch
 
-        running: Config.autoDictateWatch !== ""
-        command: [Config.autoDictateWatch]
+        running: Config.autoDictate
+        command: [Config.unitWatch, "session", "auto-dictate.service"]
 
         stdout: SplitParser {
             onRead: line => {

@@ -14,15 +14,11 @@ let
     lib.getExe osConfig.hardware.fw-fanctrl.package
   );
 
-  # Follows the always-on dictation unit, if this host has it; the bar leaves
-  # its toggle out otherwise.
-  autoDictateWatch = lib.optionalString config.my.programs.autoDictate.enable (
-    lib.getExe (
-      pkgs.writers.writePython3Bin "auto-dictate-watch" {
-        libraries = [ pkgs.python3Packages.jeepney ];
-      } (builtins.readFile ./auto-dictate-watch.py)
-    )
-  );
+  # Follows a systemd unit: the always-on dictation unit and the auto-upgrade,
+  # each shown only on a host that has it.
+  unitWatch = pkgs.writers.writePython3Bin "unit-watch" {
+    libraries = [ pkgs.python3Packages.jeepney ];
+  } (builtins.readFile ./unit-watch.py);
 
   idleInhibitUnit = "idle-inhibit.service";
 
@@ -303,6 +299,7 @@ let
         readonly property color accentForeground: ${builtins.toJSON colors.base05}
         readonly property color alert: ${builtins.toJSON colors.base08}
         readonly property color ok: ${builtins.toJSON colors.base0B}
+        readonly property color warning: ${builtins.toJSON colors.base0A}
 
         // Popup text, brighter than the bar so a panel stays readable at rest.
         // One step up the ramp from the bar's own three tones, so even the dim
@@ -479,7 +476,11 @@ let
         readonly property string idleInhibitToggle: ${builtins.toJSON (lib.getExe idleInhibitToggle)}
         readonly property string idleInhibitWatch: ${builtins.toJSON (lib.getExe idleInhibitWatch)}
         readonly property string fwFanctrl: ${builtins.toJSON fwFanctrl}
-        readonly property string autoDictateWatch: ${builtins.toJSON autoDictateWatch}
+        readonly property string unitWatch: ${builtins.toJSON (lib.getExe unitWatch)}
+        readonly property bool autoDictate: ${lib.boolToString config.my.programs.autoDictate.enable}
+        // `enable` rather than `enabled`: a dirty deploy leaves the unit out,
+        // which the module shows as auto-upgrade off.
+        readonly property bool autoUpgrade: ${lib.boolToString osConfig.my.system.autoUpgrade.enable}
         readonly property string systemctl: ${builtins.toJSON (lib.getExe' pkgs.systemd "systemctl")}
 
         FontMetrics {
