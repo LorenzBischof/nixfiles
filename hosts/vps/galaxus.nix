@@ -46,10 +46,10 @@ in
       ProtectKernelTunables = true;
       ProtectKernelModules = true;
       ProtectControlGroups = true;
-      # Unlike cooklang-mcp, which only ever talks to 127.0.0.1, this resolves
-      # www.galaxus.ch - and glibc's resolver probes the available address
-      # families over netlink. Denying it makes name resolution degrade in ways
-      # that are hard to read off the symptom, which is every tool failing.
+      # This resolves www.galaxus.ch, and glibc's resolver probes the available
+      # address families over netlink. Denying it makes name resolution degrade
+      # in ways that are hard to read off the symptom, which is every tool
+      # failing.
       RestrictAddressFamilies = [
         "AF_UNIX"
         "AF_INET"
