@@ -21,7 +21,7 @@ in
   my.services.cooklang-mcp.users = [ "jane" ];
 
   systemd.slices."user-${toString uid}".sliceConfig = {
-    # Ports beyond ./t3code's: the agent's display (agents.nix).
+    # Ports beyond modules/nixos/t3code.nix's: the agent's display (agents.nix).
     SocketBindDeny = [ "tcp:6099" ];
     # The agent's slice leaves room for it (agents.nix).
     MemoryHigh = "3G";
