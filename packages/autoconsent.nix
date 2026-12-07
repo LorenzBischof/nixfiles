@@ -10,11 +10,11 @@
 
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "autoconsent";
-  version = "18.16.0";
+  version = "18.19.0";
 
   src = fetchzip {
     url = "https://registry.npmjs.org/@duckduckgo/autoconsent/-/autoconsent-${finalAttrs.version}.tgz";
-    hash = "sha256-NecR42vfQjWoIZyl0OvUpF5rESJBp2oU+T00gB6wib4=";
+    hash = "sha256-obm6ePSadWoxbly3bzxCAdEVhXa8une+eOJeHu5W/ts=";
   };
 
   installPhase = ''
