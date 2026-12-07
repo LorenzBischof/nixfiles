@@ -1,143 +1,109 @@
-# A persistent single-node cluster for the agents to experiment in. systemd
-# owns what needs root and the agent only gets a kubeconfig - a cluster-admin
-# one, so whatever the cluster holds is the agent's too. Ingress:
-# ./k3s-ingress.nix.
+# A persistent single-node cluster for the agents to experiment in, rootless:
+# k3s runs as the agent's own user service, so the cluster is root only in the
+# agent's user namespace. The agent's kubeconfig is cluster-admin, and on a
+# rootful cluster that is root on this host (a privileged pod, a hostPath on
+# /); here it is uid 1001 again. Ingress: ./k3s-ingress.nix.
+#
+# Rootless also puts the cluster's whole network in that namespace. Pods
+# reach out through slirp4netns, a process of the agent's, so private_egress
+# filters them as it filters the agent; kubelet and the other components
+# listen inside, out of this host's reach. Only the API is published, by
+# rootlesskit on 6443, which nixos-fw keeps off the network. In exchange the
+# agent's shell no longer reaches a ClusterIP: `kubectl port-forward`.
+#
+# The pods sit in the agent's slice, so its SocketBindDeny (./jane.nix) holds
+# for them too, though a pod's port is its own: a pod cannot listen on any
+# port a service here uses either. Accepted; a pod picks another port.
+#
+# k3s calls this mode experimental, and NixOS's services.k3s only builds a
+# system unit, so the unit below follows upstream's k3s-rootless.service.
 {
   config,
+  lib,
   pkgs,
   ...
 }:
 let
-  # k3s's defaults, named so the firewall rules below can read them.
-  podCidr = "10.42.0.0/16";
-  serviceCidr = "10.43.0.0/16";
-  # flannel's bridge: the only interface pods reach this host on.
-  cni = "cni0";
-  # Reads the kubeconfig k3s writes; the agent is the only member.
-  kubeGroup = "k3s";
   user = "agent";
   agent = config.users.users.${user};
+  inherit (agent) home;
+  # Pinned to a minor: the hourly auto-upgrade may carry patch releases, not
+  # a Kubernetes version step under a running experiment.
+  k3s = pkgs.k3s_1_36;
 in
 {
-  services.k3s = {
-    enable = true;
-    # Pinned to a minor: the hourly auto-upgrade may carry patch releases, not
-    # a Kubernetes version step under a running experiment.
-    package = pkgs.k3s_1_36;
-    disable = [
-      # Envoy Gateway instead.
-      "traefik"
-      # klipper-lb publishes a LoadBalancer Service as a hostPort on 0.0.0.0,
-      # and a hostPort DNATs in prerouting, ahead of every input rule: a
-      # Service on 443 would take this host's public 443 from nginx.
-      "servicelb"
-    ];
-    extraFlags = [
-      # Readable by the group below rather than world-readable.
-      "--write-kubeconfig-mode=0640"
-      "--write-kubeconfig-group=${kubeGroup}"
-    ];
-    # my.services asserts no Slice=, so the cap comes from inside kubelet
-    # instead. enforceNodeAllocatable makes these a real memory.max on
-    # kubepods.slice, not just a scheduling hint: of 23G the agents may take
-    # 16G (agents.nix), jane 4G (jane.nix) and the services about 1G, which
-    # leaves the cluster a little over 6G.
-    extraKubeletConfig = {
-      enforceNodeAllocatable = [ "pods" ];
-      systemReserved = {
-        cpu = "1";
-        memory = "13Gi";
-      };
-      kubeReserved = {
-        cpu = "500m";
-        memory = "512Mi";
-      };
-      # Node-wide, so a runaway experiment is evicted before it reaches
-      # nginx or the agents.
-      evictionHard = {
-        "memory.available" = "3Gi";
-        "nodefs.available" = "10%";
-        "imagefs.available" = "10%";
-      };
+  systemd.user.services.k3s = {
+    description = "k3s (rootless)";
+    wantedBy = [ "default.target" ];
+    unitConfig.ConditionUser = user;
+    # TODO: the package's wrapper puts shadow's newuidmap on PATH, which on
+    # NixOS is not setuid, ahead of anything the unit sets, and rootlesskit
+    # then cannot map the agent's subuid range. So the unwrapped binary, with
+    # the wrapper's PATH behind /run/wrappers. Still so in nixpkgs' k3s 1.36.6
+    # as of 2026-12; no upstream issue. Drop once nixpkgs' k3s leaves shadow
+    # to the system or appends it instead.
+    path = [
+      "/run/wrappers"
+      k3s
+      pkgs.slirp4netns
+    ]
+    ++ k3s.k3sRuntimeDeps;
+    serviceConfig = {
+      ExecStart = lib.escapeShellArgs [
+        "${k3s}/bin/.k3s-wrapped"
+        "server"
+        "--rootless"
+        # Envoy Gateway instead.
+        "--disable=traefik"
+        # Under rootless, servicelb would have k3s publish each LoadBalancer
+        # Service's ports on this host. Ingress is the Tailscale operator's.
+        "--disable=servicelb"
+      ];
+      ExecReload = "${pkgs.coreutils}/bin/kill -s HUP $MAINPID";
+      # Kubelet makes a cgroup per pod under this unit.
+      Delegate = true;
+      KillMode = "mixed";
+      Restart = "always";
+      RestartSec = "2s";
+      TimeoutStartSec = 0;
+      # Within the agents' 16G (agents.nix), so a runaway experiment hits
+      # this rather than the agents' own sessions. Kubelet doesn't see it:
+      # past it, pods are OOM-killed rather than evicted.
+      MemoryMax = "6G";
     };
   };
 
-  # 6443 is the API; the rest are k3s's own loopback listeners, which it has
-  # to reach itself - a declared service is its own client, but reaches no
-  # undeclared port here (tests/k3s.nix fails if a release adds one). 10010 is
-  # containerd's CRI stream server, behind every `kubectl exec`. Declaring
-  # them keeps every other account off them.
-  #
-  # Pods are outside my.services: kubelet puts them in kubepods.slice, so its
-  # rules match none of them. One with hostNetwork is still refused these
-  # ports, but not an undeclared loopback service such as alloy on 12345.
-  my.services.k3s = {
-    ports = [
-      6443
-      6444
-      10010
-      10248
-      10249
-      10250
-      10256
-      10257
-      10258
-      10259
-    ];
-    users = [ user ];
-    internet = true;
+  # kubelet refuses to start without cpuset, which systemd doesn't delegate to
+  # a user manager by default. The agent's only: it limits nothing, it lets
+  # the agent's manager hand cpuset on to the cluster.
+  systemd.services."user@${toString agent.uid}" = {
+    overrideStrategy = "asDropin";
+    serviceConfig.Delegate = "cpu cpuset io memory pids";
   };
 
-  # Pods reach the apiserver through the `kubernetes` Service, which DNATs to
-  # the node address on 6443; metrics-server scrapes the kubelet on 10250.
-  # Both arrive on the bridge as input, where nixos-fw would drop them. The
-  # only interface that opens either, so the API stays loopback-only off the
-  # cluster: the agent here, or `ssh -L 6443:127.0.0.1:6443 vps`.
-  networking.firewall.interfaces.${cni}.allowedTCPPorts = [
-    6443
-    10250
-  ];
-
-  # k3s would turn this on as a side effect of starting; declared, so the
-  # host's forwarding state is in the config.
+  # TODO: the cluster forwards only inside its own namespace, but k3s refuses
+  # to start rootless unless this host forwards too - a bug its own source
+  # admits (pkg/rootless/rootless.go, citing
+  # https://github.com/k3s-io/k3s/issues/2420#issuecomment-715051120), still
+  # there in 1.36.6 as of 2026-12. nixos-fw then drops whatever would be
+  # routed through this host, which nothing here needs. Drop both once k3s
+  # stops checking.
   boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
+  networking.firewall.filterForward = true;
 
-  my.system.privateEgress = {
-    # Inside the 10.0.0.0/8 the output chain refuses for non-root, and
-    # `curl <ClusterIP>` from the agent's shell is the point of a cluster. The
-    # agent's uid only: no service, account or Nix build here needs the
-    # cluster, and the pods cannot reach them either (nixos-fw drops that).
-    allowedUsers = [ user ];
-    allowedDestinations = [
-      podCidr
-      serviceCidr
-    ];
-    # Or pods would reach the Oracle VCN, the tailnet and 169.254.169.254,
-    # which hands out the instance principal's key: private_egress has only
-    # an output hook, and ip filter's FORWARD accepts what tailscaled leaves.
-    containerSources = [ podCidr ];
-    # The bridge carries pod-to-pod; tailscale0 lets a laptop reach a
-    # NodePort directly.
-    containerInterfaces = [
-      cni
-      "tailscale0"
-    ];
-  };
-
-  users.groups.${kubeGroup} = { };
   users.users.${user} = {
-    extraGroups = [ kubeGroup ];
+    # The cluster runs whether or not the agent has a session.
+    linger = true;
     packages = [
       pkgs.kubectl
       pkgs.kubernetes-helm
     ];
   };
 
+  # Where kubectl looks by default; k3s writes ~/.kube/k3s.yaml. The directory
+  # first, or tmpfiles would create it as root and k3s could not write there.
   systemd.tmpfiles.rules = [
-    # k3s rewrites the kubeconfig on every start, so its mode comes from the
-    # flag above; the directory only has to stay traversable.
-    "d /etc/rancher/k3s 0755 root root -"
-    "d ${agent.home}/.kube 0755 ${user} ${agent.group} -"
-    "L+ ${agent.home}/.kube/config - - - - /etc/rancher/k3s/k3s.yaml"
+    "d ${home}/.kube 0755 ${user} ${agent.group} -"
+    "L+ ${home}/.kube/config - - - - k3s.yaml"
   ];
 }
