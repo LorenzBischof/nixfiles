@@ -65,6 +65,8 @@ PanelWindow {
 
             AutoDictate {}
 
+            AutoUpgrade {}
+
             IdleInhibit {}
 
             BluetoothStatus {}
