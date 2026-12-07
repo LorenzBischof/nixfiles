@@ -19,6 +19,10 @@ Before working around a limitation, find where it comes from. If it comes from a
 
 Some steps below start a separate agent (its own task and worktree, outliving you and followed by the user), a helper (role brief in `~/.config/herdr-core/templates/ROLE.md`, reports back to you) or a background command; start them the way your front end provides.
 
+## Showing a page served here
+
+To let the user see a page served on this host, open it in a browser they see in your front end when it has one, in a private profile rather than theirs: it reaches this host's ports itself. Without one, give them an SSH port forward.
+
 ## x86_64 and KVM
 
 This host is aarch64 without KVM. For a test that needs either (a NixOS VM test, an x86_64 build), start a throwaway x86_64 machine with KVM on GitHub Actions:
