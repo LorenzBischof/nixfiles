@@ -79,13 +79,10 @@ let
     '';
   };
 
-  # Waits for the user to open the PR from a compare link the agent gave them,
-  # then for its checks and CodeRabbit's review, and prints the path of a file
-  # with CodeRabbit's comments and gh's check table once at the end. Run from
-  # the clone, after pushing BRANCH to the `fork` remote. Agents run it as a
-  # background command and wait for it (see agent-instructions.md). A run
-  # stops after 25 minutes with what it still waits for, so the agent's turn
-  # keeps its prompt cache warm, and the agent runs it again.
+  # Waits for the user to open the PR from a compare link the agent gave them
+  # and prints its URL. Run from the clone, after pushing BRANCH to the `fork`
+  # remote. A run stops after 25 minutes, so the agent's turn keeps its prompt
+  # cache warm, and the agent runs it again.
   prWatch = pkgs.writeShellApplication {
     name = "pr-watch";
     runtimeInputs = [
@@ -96,12 +93,6 @@ let
     text = ''
       repo=$1 branch=$2
       end=$((SECONDS + 1500))
-      waiting() {
-        echo "still waiting: $1. Run pr-watch $repo $branch again; after about 2 hours of this, tell the user instead."
-        exit 75
-      }
-      # Waits a minute, or past the end stops.
-      tick() { [ "$SECONDS" -lt "$end" ] || waiting "$1"; sleep 60; }
       # gh calls stay out of conditions: an error ends the watch with gh's
       # message rather than passing for "not yet".
       while :; do
@@ -113,84 +104,13 @@ let
         n=$(gh pr list -R "$repo" --head "$branch" --state all --json number,headRefOid \
           -q "first(.[] | select(.headRefOid == \"$sha\") | .number) // empty")
         [ -z "$n" ] || break
-        tick "no PR opened yet"
+        if [ "$SECONDS" -ge "$end" ]; then
+          echo "no PR opened yet. Run pr-watch $repo $branch again; after about 2 hours of this, tell the user instead."
+          exit 75
+        fi
+        sleep 60
       done
       echo "https://github.com/$repo/pull/$n"
-      # Checks register up to half a minute after each push, one workflow or
-      # app at a time; --watch would stop at the first ones to finish. So wait,
-      # and start over when the head moved during the watch.
-      # On a private repo the fine-grained token has no Checks permission, so
-      # gh pr checks is refused; poll the head's Actions runs and commit
-      # statuses instead.
-      private=$(gh repo view "$repo" --json isPrivate -q 'select(.isPrivate) | 1')
-      head=""
-      while :; do
-        now=$(gh pr view "$n" -R "$repo" --json headRefOid -q .headRefOid)
-        [ "$now" != "$head" ] || break
-        head=$now
-        sleep 60
-        if [ -z "$private" ]; then
-          left=$((end - SECONDS))
-          timeout "$((left > 0 ? left : 1))" gh pr checks "$n" -R "$repo" --watch --interval 60 >/dev/null || true
-        else
-          while [ "$SECONDS" -lt "$end" ]; do
-            runs=$(gh run list -R "$repo" --commit "$head" --limit 1000 --json status -q '.[] | select(.status != "completed") | .status')
-            statuses=$(gh api --paginate "repos/$repo/commits/$head/status" -q '.statuses[] | select(.state == "pending") | .state')
-            [ -n "$runs$statuses" ] || break
-            sleep 60
-          done
-        fi
-        [ "$SECONDS" -lt "$end" ] || waiting "checks still running"
-      done
-      # Only CodeRabbit's comments: anyone can write a comment, but no user
-      # account can take a `[bot]` login.
-      mine='(.user.login == "coderabbitai[bot]")'
-      # CodeRabbit sets no check, so wait up to 20 minutes for its review of
-      # the head commit, or for its notice that it is out of reviews. A PR it
-      # hasn't commented on within 10 minutes is in a repo without it.
-      start=$SECONDS reviewed="" limited=""
-      wait_end=$((SECONDS + 1200))
-      [ "$wait_end" -lt "$end" ] || wait_end=$end
-      while [ "$SECONDS" -lt "$wait_end" ]; do
-        reviewed=$(gh api --paginate "repos/$repo/pulls/$n/reviews" \
-          -q ".[] | select($mine and .commit_id == \"$head\") | .id")
-        comments=$(gh api --paginate "repos/$repo/issues/$n/comments" -q ".[] | select($mine) | .html_url")
-        limited=$(gh api --paginate "repos/$repo/issues/$n/comments" \
-          -q ".[] | select($mine and (.body | contains(\"rate limited by coderabbit.ai\"))) | .html_url")
-        [ -z "$reviewed$limited" ] || break
-        [ -n "$comments" ] || [ "$SECONDS" -lt "$((start + 600))" ] || break
-        sleep 60
-      done
-      [ -n "$reviewed$limited" ] || [ "$SECONDS" -lt "$end" ] || waiting "no CodeRabbit review yet"
-      # The notice sits in a summary comment CodeRabbit edits in place, so it
-      # can be left over from an earlier push.
-      [ -n "$reviewed" ] || [ -z "$limited" ] || echo "CodeRabbit is out of reviews: $limited"
-      # Its reviews and top-level inline comments, for every commit. Replies,
-      # where anyone can have it answer in words they choose, are left out, and
-      # so is the summary comment, which restates the diff. HTML comments, also
-      # an unclosed one, are cut: the browser hides them from the user.
-      out=''${XDG_STATE_HOME:-$HOME/.local/state}/pr-watch/''${repo//\//-}-$n.md
-      mkdir -p "''${out%/*}"
-      strip='.body | gsub("(?s)<!--.*?-->"; "") | gsub("(?s)<!--.*"; "")'
-      {
-        gh api --paginate "repos/$repo/pulls/$n/reviews" \
-          -q ".[] | select($mine and (.body // \"\") != \"\") | \"# Review of \(.commit_id)\n\(.html_url)\n\n\($strip)\n\""
-        gh api --paginate "repos/$repo/pulls/$n/comments" \
-          -q ".[] | select($mine and .in_reply_to_id == null) | \"# \(.path):\(.line // .original_line) at \(.commit_id)\n\(.html_url)\n\n\($strip)\n\""
-      } >"$out"
-      if [ -s "$out" ]; then echo "CodeRabbit's comments: $out"; else echo "no CodeRabbit comments"; fi
-      # A run held for a maintainer's approval has no checks, so gh pr checks
-      # can't show it.
-      gh run list -R "$repo" --commit "$head" --status action_required --json name,url \
-        -q '.[] | "waits for approval\t\(.name)\t\(.url)"'
-      if [ -z "$private" ]; then
-        gh pr checks "$n" -R "$repo"
-      else
-        echo "other apps' check runs can't be read with this token; Actions runs and commit statuses:"
-        gh run list -R "$repo" --commit "$head" --limit 1000 --json workflowName,status,conclusion,url \
-          -q '.[] | "\(if .status == "completed" then .conclusion else .status end)\t\(.workflowName)\t\(.url)"'
-        gh api --paginate "repos/$repo/commits/$head/status" -q '.statuses[] | "\(.state)\t\(.context)\t\(.target_url // "")"'
-      fi
     '';
   };
 
