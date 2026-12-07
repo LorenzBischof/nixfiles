@@ -55,6 +55,17 @@ in
               type = lib.types.port;
               description = "The port it listens on, on tailscale0 only.";
             };
+            confine = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+              description = ''
+                Keep the user's slice off other servers' and services' ports,
+                and give the server a private /tmp. Turn it off only for a user
+                who already has full access to the host, such as a desktop's
+                own: otherwise that user can take over other servers' ports and
+                other accounts can plant paths in its /tmp.
+              '';
+            };
           };
         }
       );
@@ -78,7 +89,7 @@ in
     {
       assertions = lib.mapAttrsToList (name: s: {
         # The slice below is named by it: without one it would be user-.slice.
-        assertion = config.users.users.${s.user}.uid != null;
+        assertion = !s.confine || config.users.users.${s.user}.uid != null;
         message = "my.programs.t3code.servers.${name}: pin users.users.${s.user}.uid.";
       }) cfg.servers;
 
@@ -125,7 +136,7 @@ in
           StandardError = "append:%h/.t3-errors.log";
           # So no other account can plant fixed paths (/tmp/claude-UID, …)
           # for the tools it starts.
-          PrivateTmp = true;
+          PrivateTmp = s.confine;
         };
       }) cfg.servers;
 
@@ -142,7 +153,7 @@ in
             overrideStrategy = "asDropin";
             sliceConfig.SocketBindDeny = tcp (lib.remove s.port servicePorts);
           };
-        }) cfg.servers
+        }) (lib.filterAttrs (_: s: s.confine) cfg.servers)
       );
     }
   ];

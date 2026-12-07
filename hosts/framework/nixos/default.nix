@@ -14,6 +14,8 @@ let
   # The tailnet address the Tailscale operator gives the Gateway of the k3s
   # playground on vps; see the dnsmasq file below. null until it exists.
   vpsClusterIngress = null;
+  # This laptop's tailnet address, for what listens on the tailnet only.
+  tailscaleIp = "100.70.164.5";
 in
 {
   imports = [
@@ -27,7 +29,10 @@ in
     ./lid-closed.nix
     ./vm-autosleep.nix
     ./power.nix
+    ./t3code.nix
   ];
+
+  _module.args = { inherit tailscaleIp; };
 
   my.services = {
     detect-reboot-required.enable = true;
@@ -264,34 +269,30 @@ in
   #  ./analog-input-headset-mic.conf;
   programs.noisetorch.enable = true;
 
-  services.syncthing =
-    let
-      tailscaleIp = "100.70.164.5";
-    in
-    {
-      enable = true;
-      user = "lbischof";
-      dataDir = "/home/lbischof";
-      # Devices and folders are managed in the GUI. Without these, setting any
-      # option below makes syncthing-init delete every one of them.
-      overrideDevices = false;
-      overrideFolders = false;
-      # Tailnet only: this laptop joins networks it can't trust. Bound to the
-      # Tailscale IP, which is also what global discovery announces; the nas
-      # dials it there too. The bind alone doesn't keep other networks out
-      # (Linux accepts a local address on any interface): the tailscale0-only
-      # firewall rule below does. Syncthing retries the bind until tailscale0
-      # has the address.
-      settings.options = {
-        listenAddresses = [
-          "tcp://${tailscaleIp}:22000"
-          "quic://${tailscaleIp}:22000"
-        ];
-        localAnnounceEnabled = false;
-        natEnabled = false;
-        relaysEnabled = false;
-      };
+  services.syncthing = {
+    enable = true;
+    user = "lbischof";
+    dataDir = "/home/lbischof";
+    # Devices and folders are managed in the GUI. Without these, setting any
+    # option below makes syncthing-init delete every one of them.
+    overrideDevices = false;
+    overrideFolders = false;
+    # Tailnet only: this laptop joins networks it can't trust. Bound to the
+    # Tailscale IP, which is also what global discovery announces; the nas
+    # dials it there too. The bind alone doesn't keep other networks out
+    # (Linux accepts a local address on any interface): the tailscale0-only
+    # firewall rule below does. Syncthing retries the bind until tailscale0
+    # has the address.
+    settings.options = {
+      listenAddresses = [
+        "tcp://${tailscaleIp}:22000"
+        "quic://${tailscaleIp}:22000"
+      ];
+      localAnnounceEnabled = false;
+      natEnabled = false;
+      relaysEnabled = false;
     };
+  };
   networking.firewall.interfaces.tailscale0 = {
     allowedTCPPorts = [ 22000 ];
     allowedUDPPorts = [ 22000 ];
