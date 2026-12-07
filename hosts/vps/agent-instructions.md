@@ -91,6 +91,8 @@ git config remote.pushDefault fork
 
 Keep the fork in sync with git, not `gh repo sync`: `git fetch origin && git push fork origin/main:main`.
 
+The fork is for PRs, never a source for live systems: don't point anything that deploys or syncs from a repo at it (a GitOps controller, a deployment) or add credentials such as a deploy key to it, and don't ask the user to fork a repo for that. Live systems follow the upstream repo; a change reaches them once the user merges the PR. To try one on a live system before that, apply it by hand temporarily (pausing whatever would revert it) or ask the user.
+
 How to fork and how to open the PR depends on whose repo it is:
 
 | Repo | Fork | PR |
