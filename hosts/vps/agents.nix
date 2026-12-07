@@ -81,27 +81,41 @@ let
 
   # Waits for the user to open the PR from a compare link the agent gave them,
   # then for its checks and CodeRabbit's review, and prints the path of a file
-  # with CodeRabbit's comments and gh's check table once at the end. Run from
-  # the clone, after pushing BRANCH to the `fork` remote. Agents run it as a
-  # background command and wait for it (see agent-instructions.md). A run
-  # stops after 25 minutes with what it still waits for, so the agent's turn
-  # keeps its prompt cache warm, and the agent runs it again.
+  # with CodeRabbit's comments and gh's check table once at the end. With
+  # --opened it stops at the PR's URL, for a front end that watches the PR
+  # itself. Run from the clone, after pushing BRANCH to the `fork` remote.
+  # Agents run it as a background command and wait for it (see
+  # agent-instructions.md). A run stops after 25 minutes with what it still
+  # waits for, so the agent's turn keeps its prompt cache warm, and the agent
+  # runs it again.
   prWatch = pkgs.writeShellApplication {
     name = "pr-watch";
     runtimeInputs = [
       gh
       pkgs.git
       pkgs.coreutils
+      pkgs.gnused
     ];
     text = ''
+      args=$* opened=""
+      if [ "''${1-}" = --opened ]; then
+        opened=1
+        shift
+      fi
       repo=$1 branch=$2
       end=$((SECONDS + 1500))
       waiting() {
-        echo "still waiting: $1. Run pr-watch $repo $branch again; after about 2 hours of this, tell the user instead."
+        echo "still waiting: $1. Run pr-watch $args again; after about 2 hours of this, tell the user instead."
         exit 75
       }
       # Waits a minute, or past the end stops.
       tick() { [ "$SECONDS" -lt "$end" ] || waiting "$1"; sleep 60; }
+      # When it detects an agent, gh prints a hint to use `gh event listen`
+      # on stderr after every read of a PR; gh 2.106 has no setting for it.
+      # Cut the hint's lines and keep gh's errors.
+      gh() {
+        command gh "$@" 2> >(sed '/^hint: .* instead of polling:$/,/^[^ ]/{/^hint: \|^ /d}' >&2)
+      }
       # gh calls stay out of conditions: an error ends the watch with gh's
       # message rather than passing for "not yet".
       while :; do
@@ -116,49 +130,63 @@ let
         tick "no PR opened yet"
       done
       echo "https://github.com/$repo/pull/$n"
+      # A merged or closed PR has nothing left to wait for. Else sets `now`
+      # to its head.
+      state() {
+        pr=$(gh pr view "$n" -R "$repo" --json state,headRefOid -q '"\(.state) \(.headRefOid)"')
+        [ "''${pr% *}" = OPEN ] || { echo "the PR is ''${pr% *}; stopped watching."; exit 0; }
+        now=''${pr#* }
+      }
+      state
+      [ -z "$opened" ] || exit 0
       # Checks register up to half a minute after each push, one workflow or
-      # app at a time; --watch would stop at the first ones to finish. So wait,
-      # and start over when the head moved during the watch.
+      # app at a time. So wait a minute after each new head, and start over
+      # when the head moved.
       # On a private repo the fine-grained token has no Checks permission, so
-      # gh pr checks is refused; poll the head's Actions runs and commit
+      # it can't read check runs; poll the head's Actions runs and commit
       # statuses instead.
       private=$(gh repo view "$repo" --json isPrivate -q 'select(.isPrivate) | 1')
       head=""
       while :; do
-        now=$(gh pr view "$n" -R "$repo" --json headRefOid -q .headRefOid)
-        [ "$now" != "$head" ] || break
-        head=$now
-        sleep 60
-        if [ -z "$private" ]; then
-          left=$((end - SECONDS))
-          timeout "$((left > 0 ? left : 1))" gh pr checks "$n" -R "$repo" --watch --interval 60 >/dev/null || true
-        else
-          while [ "$SECONDS" -lt "$end" ]; do
-            runs=$(gh run list -R "$repo" --commit "$head" --limit 1000 --json status -q '.[] | select(.status != "completed") | .status')
-            statuses=$(gh api --paginate "repos/$repo/commits/$head/status" -q '.statuses[] | select(.state == "pending") | .state')
-            [ -n "$runs$statuses" ] || break
-            sleep 60
-          done
+        state
+        if [ "$now" = "$head" ]; then
+          if [ -z "$private" ]; then
+            # Check runs have a status, commit statuses a state.
+            pending=$(gh pr view "$n" -R "$repo" --json statusCheckRollup -q '.statusCheckRollup[]
+              | select((.status != null and .status != "COMPLETED") or .state == "PENDING" or .state == "EXPECTED")
+              | .name // .context')
+          else
+            pending=$(gh run list -R "$repo" --commit "$head" --limit 1000 --json status -q '.[] | select(.status != "completed") | .status')
+            pending+=$(gh api --paginate "repos/$repo/commits/$head/status" -q '.statuses[] | select(.state == "pending") | .state')
+          fi
+          [ -n "$pending" ] || break
         fi
-        [ "$SECONDS" -lt "$end" ] || waiting "checks still running"
+        head=$now
+        tick "checks still running"
       done
       # Only CodeRabbit's comments: anyone can write a comment, but no user
       # account can take a `[bot]` login.
       mine='(.user.login == "coderabbitai[bot]")'
-      # CodeRabbit sets no check, so wait up to 20 minutes for its review of
-      # the head commit, or for its notice that it is out of reviews. A PR it
-      # hasn't commented on within 10 minutes is in a repo without it.
+      # Its review can land after the checks finish, so wait up to 20 minutes
+      # for its review of the head commit, or for its notice that it is out of
+      # reviews. A PR it hasn't commented on within 10 minutes is in a repo
+      # without it; so is one in a repo where none of the last 100 comments
+      # is its own, which gets no wait. That misses a repo it was just added
+      # to, or where it is drowned out.
+      quiet=$(gh api "repos/$repo/issues/comments?sort=created&direction=desc&per_page=100" \
+        -q "if any(.[]; $mine) then 600 else 0 end")
       start=$SECONDS reviewed="" limited=""
       wait_end=$((SECONDS + 1200))
       [ "$wait_end" -lt "$end" ] || wait_end=$end
       while [ "$SECONDS" -lt "$wait_end" ]; do
+        state
         reviewed=$(gh api --paginate "repos/$repo/pulls/$n/reviews" \
           -q ".[] | select($mine and .commit_id == \"$head\") | .id")
         comments=$(gh api --paginate "repos/$repo/issues/$n/comments" -q ".[] | select($mine) | .html_url")
         limited=$(gh api --paginate "repos/$repo/issues/$n/comments" \
           -q ".[] | select($mine and (.body | contains(\"rate limited by coderabbit.ai\"))) | .html_url")
         [ -z "$reviewed$limited" ] || break
-        [ -n "$comments" ] || [ "$SECONDS" -lt "$((start + 600))" ] || break
+        [ -n "$comments" ] || [ "$SECONDS" -lt "$((start + quiet))" ] || break
         sleep 60
       done
       [ -n "$reviewed$limited" ] || [ "$SECONDS" -lt "$end" ] || waiting "no CodeRabbit review yet"
