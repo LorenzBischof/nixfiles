@@ -42,12 +42,18 @@ in
       "/run/current-system/sw"
     ];
     serviceConfig = {
-      # Off loopback, T3 admits only paired devices. Each start prints a
-      # one-time pairing link (5 minutes) to the agent's journal: only the agent,
-      # who has its rights anyway, and journal readers see it.
+      # Off loopback, T3 admits only paired devices.
       ExecStart = "${lib.getExe t3code} serve --host ${address} --port ${toString port}";
       Restart = "always";
       RestartSec = "5s";
+      # As Jane's (../jane.nix). Each start prints a one-time pairing link
+      # (5 minutes), which every journal reader could use: drop it and mint
+      # one with `t3 pair` instead.
+      StandardOutput = "null";
+      StandardError = "append:%h/.t3-errors.log";
+      # So no other account can plant fixed paths (/tmp/claude-UID, …) for
+      # the tools it starts.
+      PrivateTmp = true;
     };
   };
 
