@@ -20,15 +20,15 @@ let
   # The contract with whoever builds the Gateway: this namespace, this Secret.
   namespace = "ingress";
   name = "wildcard-tls";
-  kubectl = "${config.services.k3s.package}/bin/kubectl";
+  user = "agent";
+  kubectl = "${pkgs.kubectl}/bin/kubectl";
   # The create-or-update kubectl has no single verb for.
   sync = pkgs.writeShellScript "k3s-wildcard-cert" ''
     set -euo pipefail
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     ${kubectl} create namespace ${namespace} --dry-run=client -o yaml | ${kubectl} apply -f -
     ${kubectl} -n ${namespace} create secret tls ${name} \
-      --cert=${acme.directory}/fullchain.pem \
-      --key=${acme.directory}/key.pem \
+      --cert="$CREDENTIALS_DIRECTORY/cert" \
+      --key="$CREDENTIALS_DIRECTORY/key" \
       --dry-run=client -o yaml | ${kubectl} apply -f -
   '';
 in
@@ -41,31 +41,34 @@ in
     reloadServices = [ "k3s-wildcard-cert.service" ];
   };
 
+  # As the agent, whose cluster it is: root would gain nothing but trust in a
+  # kubeconfig the agent writes. The key comes in as a credential, readable by
+  # this unit alone.
   systemd.services.k3s-wildcard-cert = {
     description = "Hand the cluster its wildcard certificate";
-    # Ordered after the certificate too, or the first run pushes the
-    # self-signed placeholder ACME leaves until lego has answered.
-    after = [
-      "k3s.service"
-      "acme-${domain}.service"
-    ];
-    requires = [ "k3s.service" ];
+    # Ordered after the certificate, or the first run pushes the self-signed
+    # placeholder ACME leaves until lego has answered.
+    after = [ "acme-${domain}.service" ];
     wantedBy = [ "multi-user.target" ];
+    environment.KUBECONFIG = "${config.users.users.${user}.home}/.kube/k3s.yaml";
     serviceConfig = {
       Type = "oneshot";
+      User = user;
+      LoadCredential = [
+        "cert:${acme.directory}/fullchain.pem"
+        "key:${acme.directory}/key.pem"
+      ];
       # reloadServices above is `systemctl try-reload-or-restart`, which does
       # nothing to an inactive unit: without this the Secret would keep the
       # certificate from the first run for ever.
       RemainAfterExit = true;
       ExecStart = sync;
-      # The apiserver answers a while after k3s starts, and lego may not have
-      # written the certificate yet. Far enough apart to never trip the start
-      # limit.
+      # k3s is the agent's user unit, which a system unit cannot order
+      # itself after: until its apiserver answers, and until lego has written
+      # the certificate, this fails and tries again. Far enough apart to never
+      # trip the start limit.
       Restart = "on-failure";
       RestartSec = "30s";
     };
   };
-
-  # It reaches the apiserver over loopback, which only a declared client may.
-  my.services.k3s.clients = [ "k3s-wildcard-cert" ];
 }
