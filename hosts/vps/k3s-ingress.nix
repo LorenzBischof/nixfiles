@@ -28,6 +28,10 @@ let
   # metadata but hides .data would print it.
   sync = pkgs.writeShellScript "k3s-wildcard-cert" ''
     set -euo pipefail
+    # k3s is the agent's user unit, which a system unit cannot order itself
+    # after. A switch can restart both at once, and a run that fails while the
+    # apiserver comes up fails the switch, so wait for it here.
+    until ${kubectl} get --raw=/readyz --request-timeout=5s >/dev/null; do sleep 2; done
     ${kubectl} create namespace ${namespace} --dry-run=client -o yaml | ${kubectl} apply -f -
     ${kubectl} -n ${namespace} create secret tls ${name} \
       --cert="$CREDENTIALS_DIRECTORY/cert" \
@@ -67,10 +71,11 @@ in
       # certificate from the first run for ever.
       RemainAfterExit = true;
       ExecStart = sync;
-      # k3s is the agent's user unit, which a system unit cannot order
-      # itself after: until its apiserver answers, and until lego has written
-      # the certificate, this fails and tries again. Far enough apart to never
-      # trip the start limit.
+      # A oneshot has no start timeout by default; don't let a broken cluster
+      # hang the switch. Past it, and until lego has written the certificate,
+      # this fails and tries again, far enough apart to never trip the start
+      # limit.
+      TimeoutStartSec = "3min";
       Restart = "on-failure";
       RestartSec = "30s";
     };
