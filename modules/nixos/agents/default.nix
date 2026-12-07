@@ -93,6 +93,18 @@ in
       # back to awk and sed, which is where the fiddly mistakes come from.
       pkgs.python3
     ];
+    # Codex's MCP servers go in its system config layer rather than a `-c`
+    # flag: a later `-c` that sets the same table replaces the flag's whole
+    # table, so T3 Code's `-c 'mcp_servers={"cooklang"={enabled=false}}'` left
+    # cooklang with no url ("invalid transport", codex 0.172). Over a file
+    # layer the same override merges in. Unlike the flag, ~/.codex/config.toml
+    # now overrides these.
+    environment.etc."codex/config.toml" = lib.mkIf (cfg.mcpServers != { }) {
+      # Codex has no `type`; it tells the transport from `url` or `command`.
+      source = (pkgs.formats.toml { }).generate "codex-config.toml" {
+        mcp_servers = lib.mapAttrs (_: server: removeAttrs server [ "type" ]) cfg.mcpServers;
+      };
+    };
     my.programs.agents = {
       plugins.egm = inputs.egm;
       claude.settings = lib.mapAttrs (_: lib.mkDefault) {
