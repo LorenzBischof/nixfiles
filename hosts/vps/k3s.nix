@@ -11,7 +11,7 @@
 # rootlesskit on 6443, which nixos-fw keeps off the network. In exchange the
 # agent's shell no longer reaches a ClusterIP: `kubectl port-forward`.
 #
-# The pods sit in the agent's slice, so its SocketBindDeny (./jane.nix) holds
+# The pods sit in the agent's slice, so its SocketBindDeny (./t3code) holds
 # for them too, though a pod's port is its own: a pod cannot listen on any
 # port a service here uses either. Accepted; a pod picks another port.
 #
