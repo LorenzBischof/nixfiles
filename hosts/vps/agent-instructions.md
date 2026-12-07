@@ -118,6 +118,8 @@ Have the change reviewed first, for bugs, for what it could do without and for s
 
 Start `security-reviewer` only when the change could affect security: where secrets go, who can access what, how untrusted input is handled, or what code is trusted.
 
+A change that is only agent prose (instructions, skills, helper briefs) skips `bug-reviewer`.
+
 Read all their findings before fixing anything. Fix what holds up. Review once. Fixes for their findings and other small follow-ups get no new review. A substantial rework or a new part (a file, a feature) gets one, and so does a fix that replaces logic rather than patching a line, scoped to the commits since the last review (`LAST_REVIEWED...HEAD`) rather than the whole diff.
 
 Right before pushing to an existing PR's branch or running `gh pr edit` on it, check `gh pr view N -R OWNER/REPO --json state`: the user may have merged or closed it since you last looked. If it is no longer `OPEN`, put the commits on a new branch from `origin/main` and open a new PR.
