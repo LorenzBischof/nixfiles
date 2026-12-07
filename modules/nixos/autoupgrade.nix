@@ -222,13 +222,11 @@ in
 
           # Runs only once ExecCondition below has passed, so it marks the start
           # of a real upgrade build. Leading "-" keeps a metric-write failure from
-          # aborting the upgrade itself. A list so hosts can append their own
-          # start-time hooks (e.g. a desktop notification) via list concatenation.
-          ExecStartPre = [ "-${startMetricScript}" ];
+          # aborting the upgrade itself.
+          ExecStartPre = "-${startMetricScript}";
 
           # Decides whether there is anything to upgrade, and encodes *why* not
-          # in the exit status so a host can react per reason (the framework, for
-          # example, notifies only on a repo/remote mismatch). systemd records
+          # in the exit status, which the framework's bar shows. systemd records
           # this status on the unit; read it back with
           # `systemctl show -p ExecCondition`. Exit codes:
           #   0  proceed with the upgrade
@@ -236,11 +234,33 @@ in
           #   2  local commit is ahead of the branch (PR not merged)
           #   3  local commit missing on the remote (not pushed)
           #   4  GitHub unreachable / rate-limited
+          #   5  rolled back, or running a `nixos-rebuild test` build
           # All non-zero codes are skips -- systemd treats an ExecCondition exit
           # of 1..254 as "skipped", not "failed". (A battery skip is handled by
           # ConditionACPower below, which stops the unit before it ever runs, so
-          # it does not reach this script or a host's on-skip notification.)
+          # it does not reach this script.)
           ExecCondition = pkgs.writeShellScript "check-upgrade-conditions" ''
+            # Someone chose these, so hold off until they switch forward by hand:
+            # a rollback points the profile below its newest generation, and a
+            # test build is no generation at all. A switch that failed after
+            # moving the profile, or an older generation picked at boot, leaves
+            # the profile on the newest and the running system on an older one:
+            # those go on upgrading, so the next run retries.
+            profiles=/nix/var/nix/profiles
+            newest="$(${pkgs.coreutils}/bin/ls -dv "$profiles"/system-*-link | ${pkgs.coreutils}/bin/tail -n1)"
+            if [ "$(${pkgs.coreutils}/bin/readlink -f "$profiles/system")" != "$(${pkgs.coreutils}/bin/readlink -f "$newest")" ]; then
+                echo "Rolled back from the newest generation. Skipping until a manual switch."
+                exit 5
+            fi
+            running="$(${pkgs.coreutils}/bin/readlink -f /run/current-system)"
+            known=
+            for gen in "$profiles"/system-*-link "$profiles"/system-*-link/specialisation/*; do
+                [ "$(${pkgs.coreutils}/bin/readlink -f "$gen")" = "$running" ] && known=1 && break
+            done
+            if [ -z "$known" ]; then
+                echo "Running a build that is no generation (nixos-rebuild test). Skipping until a manual switch."
+                exit 5
+            fi
             status="$(${pkgs.curl}/bin/curl -s "https://api.github.com/repos/lorenzbischof/nixfiles/compare/HEAD...${rev}" | ${pkgs.jq}/bin/jq -r .status)"
             if [ "$status" = "behind" ] || [ "$status" = "diverged" ]; then
                 echo "Commit ${rev} is $status relative to the default branch. Updating..."
