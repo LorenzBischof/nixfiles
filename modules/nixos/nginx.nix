@@ -1,6 +1,5 @@
 {
   config,
-  pkgs,
   lib,
   secrets,
   options,
@@ -92,7 +91,7 @@ in
 
       duplicatePorts = lib.pipe claims [
         (lib.groupBy (entry: toString entry.port))
-        (lib.filterAttrs (port: entries: builtins.length entries > 1))
+        (lib.filterAttrs (_port: entries: builtins.length entries > 1))
         (lib.mapAttrsToList (
           port: entries:
           "Duplicate port ${port} found in:\n" + lib.concatMapStrings (entry: "  - ${entry.file}\n") entries

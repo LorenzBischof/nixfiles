@@ -129,7 +129,6 @@
       home-manager,
       nix-index-database,
       nix-secrets,
-      numen,
       treefmt-nix,
       neovim-config,
       nixhome,
@@ -137,7 +136,6 @@
       disko,
       lanzaboote,
       alias-watch,
-      voxtype,
       nix-amd-ai,
       nixos-agent-test-vm,
       ...
