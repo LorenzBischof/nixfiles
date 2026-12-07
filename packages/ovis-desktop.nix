@@ -5,10 +5,10 @@
 }:
 let
   pname = "ovis-desktop";
-  version = "0.5.9";
+  version = "0.5.15";
   src = fetchurl {
     url = "https://github.com/devswha/ovis/releases/download/v${version}/Ovis-linux-x64.AppImage";
-    hash = "sha256-RlA+fUEGnavI7jq7wABcwxmp149Hpl37XW6OAGS5cac=";
+    hash = "sha256-j0ZqNl+Ydw+b4Y064Stoop3egWz4Lq7tPMixQioWyDE=";
   };
   contents = appimageTools.extract { inherit pname version src; };
 in
