@@ -47,14 +47,7 @@ A single-node k3s cluster runs here as your own rootless user service (`hosts/vp
 
 ## Changing a repository
 
-Never edit the main checkout (e.g. `~/nixfiles`); other agents may be using it. Work in a fresh worktree:
-
-```bash
-git -C ~/REPO fetch origin
-git -C ~/REPO worktree add ~/.herdr/worktrees/REPO/BRANCH -b BRANCH origin/main
-```
-
-(`/` in a branch name becomes `-` in the folder; this is where Ovis looks.) When handing work to a separate agent, create its worktree first unless your front end makes it.
+Nix flakes only see files git tracks: `git add` new files before `nix build` or `nix flake check`.
 
 Keep a branch's history the way it should land on main: one logical change per commit, each with a message that is still true. A fix to a commit that isn't on main yet goes into that commit rather than on top: `git commit --fixup=SHA`, then `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash origin/main`, and push with `--force-with-lease`. A separate change gets a separate commit. Rewrite only branches on the fork, never main.
 
@@ -64,13 +57,9 @@ When the user raises a task unrelated to the one you're on, don't take it up in 
 
 If the new task touches files you are changing, tell the user instead of starting it.
 
-Nix flakes only see files git tracks: `git add` new files before `nix build` or `nix flake check`.
-
-When the worktree is clean and its commits are pushed, remove it with `git worktree remove`. Keep the branch if it has commits; delete it (`git branch -d`) if it has none. Don't force-remove a worktree with uncommitted changes without asking.
-
 ### Repos not on github.com
 
-A repo hosted elsewhere you can only read, so nothing gets pushed. Have your branch reviewed as in "Before pushing for a PR", then remove the worktree and give the user the command for their own clone: `git fetch agent@vps:~/REPO BRANCH && git switch -C BRANCH FETCH_HEAD`. For a follow-up, add a new worktree from the branch and give the same command.
+A repo hosted elsewhere you can only read, so nothing gets pushed. Have your branch reviewed as in "Before pushing for a PR", then give the user the command for their own clone, again after each follow-up: `git fetch agent@vps:~/REPO BRANCH && git switch -C BRANCH FETCH_HEAD`.
 
 # GitHub
 
