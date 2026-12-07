@@ -51,6 +51,9 @@ in
           # T3's GitLab integration runs glab. Sign in with `glab auth login`
           # as the server's user; every agent of that user can read the token.
           pkgs.glab
+          # And its GitHub one gh: sign in with `gh auth login` the same way.
+          # The agent's own gh wrapper (../agents.nix) takes precedence.
+          pkgs.gh
         ];
       }) servers
     );
