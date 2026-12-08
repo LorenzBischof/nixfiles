@@ -13,8 +13,7 @@
 //
 // No browser and no page fetch: one small GraphQL request per operation. The
 // refresh, which does need the HTML and JS bundles, is the
-// .agents/skills/galaxus-refresh-hashes skill and lands in
-// packages/galaxus-mcp/operations.json.
+// .agents/skills/galaxus-refresh-hashes skill.
 import { writeFileSync } from "node:fs";
 import { GalaxusClient, GalaxusError, OPERATION_NAMES } from "./dist/client.js";
 
@@ -76,7 +75,6 @@ if (stale.length) {
     `galaxus-mcp: ${stale.length}/${OPERATION_NAMES.length} operation hashes have rotated: ${stale.join(", ")}`,
   );
   console.error(
-    "Re-capture them with the galaxus-refresh-hashes skill, which updates " +
-      "packages/galaxus-mcp/operations.json, then `just switch vps`.",
+    "Follow the galaxus-refresh-hashes skill, then `just switch vps`.",
   );
 }

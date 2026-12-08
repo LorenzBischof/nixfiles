@@ -5,11 +5,8 @@
 # else. Upstream ships a stdio server only; `http-entry.mjs` beside this file is
 # ours, and is what vps actually runs.
 #
-# `operations.json` is ours too, and overrides the one in the source tree. Those
-# are the persisted GraphQL query hashes the server replays, and Galaxus rotates
-# them whenever it deploys a new frontend, which breaks every tool using one.
-# Owning that one file here means a rotation is an edit in this repo, rather than
-# waiting for the upstream fork to notice and then bumping the pin.
+# The persisted GraphQL query hashes are the source's src/operations.json, baked
+# into dist/ by tsc, so a refresh reaches vps through a bump of the input.
 {
   lib,
   buildNpmPackage,
@@ -27,13 +24,6 @@ buildNpmPackage {
   npmDepsHash = "sha256-zdEWSvp5Ef5oZlzrb3ttxmR2VFgZLrOJoDXdeyOPHYY=";
 
   nativeBuildInputs = [ makeWrapper ];
-
-  # Before tsc runs: src/operations.json is imported by src/client.ts and so is
-  # baked into dist/ at build time, which is what makes refreshing the hashes a
-  # rebuild rather than a restart.
-  postPatch = ''
-    cp ${./operations.json} src/operations.json
-  '';
 
   # `playwright` is a devDependency, used only by the hash refresher, which is
   # not something this package can run (see http-entry.mjs). Its postinstall
@@ -57,7 +47,7 @@ buildNpmPackage {
 
   meta = {
     description = "MCP server for Galaxus/Digitec product search and discovery";
-    homepage = "https://github.com/zurchpet/galaxus-mcp";
+    homepage = "https://github.com/LorenzBischof/galaxus-mcp";
     license = lib.licenses.mit;
     mainProgram = "galaxus-mcp-http";
     platforms = lib.platforms.linux;

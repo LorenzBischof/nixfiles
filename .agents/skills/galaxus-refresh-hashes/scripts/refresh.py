@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Capture storefront hashes; replace operations.json only on a complete capture."""
+"""Capture storefront hashes; replace operations.json only on a complete capture.
+
+Usage: refresh.py FORK_CHECKOUT  (a clone of LorenzBischof/galaxus-mcp)
+"""
 
 import datetime
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
+if len(sys.argv) != 2:
+    raise SystemExit(__doc__.strip())
 scripts = Path(__file__).resolve().parent
-root = scripts.parents[3]
-target = root / "packages/galaxus-mcp/operations.json"
+target = Path(sys.argv[1]) / "src/operations.json"
 current = json.loads(target.read_text())
 work = Path(tempfile.mkdtemp(prefix="galaxus-hashes-"))
 session = work.name

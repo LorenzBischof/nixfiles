@@ -17,8 +17,10 @@ async page => {
   });
 
   const paths = [
-    '/en/search?q=logitech%20mx%20master',
+    // First: on a later visit it renders server-side from cached scripts and
+    // neither sends productTypeProductListRelayQuery nor loads its bundle.
     '/en/s1/producttype/mouse-62',
+    '/en/search?q=logitech%20mx%20master',
     '/en/s1/product/logitech-mx-master-3s-wireless-mouse-61318913',
     '/en/brand/logitech-292',
   ];
@@ -28,10 +30,6 @@ async page => {
         waitUntil: 'domcontentloaded', timeout: 60000,
       });
       await page.waitForTimeout(6000);
-      if (path.includes('/product/')) {
-        // Ratings are lazy-loaded; scrolling alone did not load their artifact.
-        await page.getByRole('button', { name: /^Product ratings/ }).click({ timeout: 10000 });
-      }
       await page.mouse.wheel(0, 4000);
       await page.waitForTimeout(3000);
       // Read loaded bundles, including operations that never fired as requests.

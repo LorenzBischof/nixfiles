@@ -335,15 +335,15 @@
     "galaxus-mcp": {
       "flake": false,
       "locked": {
-        "lastModified": 1795500104,
-        "narHash": "sha256-4LMQyDUMMt/CffVWIeFZFphaeIS3nlxTMEFrOXKO3y8=",
-        "owner": "zurchpet",
+        "lastModified": 1796735911,
+        "narHash": "sha256-tsqwjpucvou5iEXt5Ph44lP36hFfeMoUJnbIFtkMiac=",
+        "owner": "LorenzBischof",
         "repo": "galaxus-mcp",
-        "rev": "faa863e311935568baec0512bdd8b8965e5f7714",
+        "rev": "145499af3852b95ae667f5ee8fd2f2d1b0e38e5d",
         "type": "github"
       },
       "original": {
-        "owner": "zurchpet",
+        "owner": "LorenzBischof",
         "repo": "galaxus-mcp",
         "type": "github"
       }
