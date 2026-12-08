@@ -59,6 +59,7 @@
         vps = ageSecrets [
           "agents-pr"
           "agents-push-org"
+          "basic-memory-deploy-key"
           "cloudflare-dns-token"
           "cooklang-deploy-key"
           "mcp-nginx-auth"

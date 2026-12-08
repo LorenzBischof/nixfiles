@@ -12,6 +12,7 @@
   ntfy-alertmanager = "ci-stub-topic";
   healthchecks-watchdog = "00000000-0000-0000-0000-000000000000";
 
+  basic-memory-git-remote = "git@example.invalid:ci/basic-memory.git";
   cooklang-git-remote = "git@example.invalid:ci/cooklang.git";
   restic-repository = "s3:https://s3.example.invalid/ci-restic";
   paperless-ignore-dates = "";
