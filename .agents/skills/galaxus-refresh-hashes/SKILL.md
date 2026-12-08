@@ -12,7 +12,7 @@ python3 .agents/skills/galaxus-refresh-hashes/scripts/refresh.py
 ```
 
 The script captures storefront requests and JavaScript artifacts in a headed
-browser, expands lazy-loaded ratings, and updates
+browser and updates
 `packages/galaxus-mcp/operations.json` only when every hash and the client version
 were captured. It requires `playwright-cli`; artifacts stay in the printed `/tmp`
 directory. No separate build or API check is needed.
@@ -39,8 +39,9 @@ nix eval --impure --raw --expr '(builtins.getFlake (toString ./.)).inputs.galaxu
   never fire as requests. Get bundle URLs from
   `performance.getEntriesByType("resource")`, fetch them with
   `page.context().request.get(url)`, and use the extraction pattern in the script.
-- Expand **Product ratings** on the product page to load
-  `productRatingsModuleInnerQuery`; scrolling alone missed it on 2026-11-15.
+- An operation can move to another page: on 2026-12-08
+  `productRatingsModuleInnerQuery` was sent only from the separate ratings page,
+  not from the product page's ratings section.
 
 Combine the saved capture with the manually recovered hashes, confirming every
 operation was captured, including unchanged ones. Update
