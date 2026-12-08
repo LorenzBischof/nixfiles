@@ -110,18 +110,6 @@ in
       #inputs.nix-ai-tools.packages.${system}.openclaw
     ];
 
-    # Ring the idle bell after 10s instead of 60s. Undocumented: Claude Code
-    # reads this key only from ~/.claude.json, its own state file, so it is
-    # merged in rather than declared in settings.json.
-    home.activation.claudeIdleNotifThreshold = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      claude_json="$HOME/.claude.json"
-      if [ -f "$claude_json" ] && [ -z "''${DRY_RUN:-}" ]; then
-        tmp="$(mktemp "$claude_json.XXXXXX")"
-        ${lib.getExe pkgs.jq} '.messageIdleNotifThresholdMs = 10000' "$claude_json" > "$tmp"
-        mv "$tmp" "$claude_json"
-      fi
-    '';
-
     programs.voxtype = {
       enable = true;
       # Upstream's ONNX package also carries the Vulkan GGUF worker that Parakeet
