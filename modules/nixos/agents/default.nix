@@ -30,7 +30,10 @@ let
   };
 in
 {
-  imports = [ ./basic-memory ];
+  imports = [
+    ./basic-memory
+    ./beads
+  ];
 
   options.my.programs.agents = {
     enable = lib.mkEnableOption "Claude Code and Codex with a shared skill and plugin set";

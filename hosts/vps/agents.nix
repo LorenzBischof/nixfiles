@@ -332,6 +332,7 @@ in
     # in ~agent/basic-memory and only the agents here use it. A shared server
     # was tried and reverted (2026-11-13) for its unauthenticated REST API.
     basicMemory.enable = true;
+    beads.enable = true;
     mcpServers = {
       cooklang = {
         type = "http";
@@ -350,6 +351,8 @@ in
       approvals_reviewer = "auto_review";
       approval_policy = "on-request";
       sandbox_mode = "workspace-write";
+      # Beads' embedded database, which even a read locks.
+      sandbox_workspace_write.writable_roots = [ "/home/${user}/beads-tasks" ];
     };
   };
 
