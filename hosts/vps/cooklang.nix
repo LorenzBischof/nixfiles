@@ -263,10 +263,7 @@ in
     # The same clients as every MCP server here - see mcp.nix.
     cooklang-mcp = {
       ports = [ mcpPort ];
-      clients = [
-        "nginx"
-        "open-webui"
-      ];
+      clients = [ "nginx" ];
       users = [ "agent" ];
       # fetch_recipe reads recipe pages off the web.
       internet = true;
