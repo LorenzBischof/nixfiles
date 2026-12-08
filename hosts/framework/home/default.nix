@@ -45,6 +45,28 @@ in
   programs.firefox.profiles.default.settings."network.lna.skip-domains" = secrets.vps-domain;
 
   my.programs.git.enable = true;
+  # My GitHub SSH remotes use a security key that wants a touch, which
+  # nothing asks for when T3 Code fetches to create a worktree. So fetch them
+  # over HTTPS with gh's token and push over SSH as before: an identity
+  # pushInsteadOf keeps insteadOf off push URLs. Other owners' repos stay on
+  # SSH, since the token is mine.
+  programs.git.settings = {
+    url = lib.mkMerge (
+      map
+        (owner: {
+          "https://github.com/${owner}/".insteadOf = "git@github.com:${owner}/";
+          "git@github.com:${owner}/".pushInsteadOf = "git@github.com:${owner}/";
+        })
+        [
+          "LorenzBischof"
+          "lorenzbischof"
+        ]
+    );
+    credential."https://github.com".helper = [
+      ""
+      "!${lib.getExe gh} auth git-credential"
+    ];
+  };
   my.profiles.ai.enable = true;
   my.programs.autoDictate.enable = true;
   my.programs.foot.urgentNtfyTopic = secrets.ntfy-alertmanager;
