@@ -147,10 +147,7 @@ in
   # The same clients as every MCP server here - see mcp.nix.
   my.services.galaxus-mcp = {
     ports = [ mcpPort ];
-    clients = [
-      "nginx"
-      "open-webui"
-    ];
+    clients = [ "nginx" ];
     users = [ "agent" ];
     # It searches Galaxus.
     internet = true;
