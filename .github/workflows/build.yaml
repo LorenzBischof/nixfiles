@@ -447,7 +447,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - name: Analyze build with Claude Code
         id: claude
-        uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
+        uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
         env:
           # Claude pushes the fix, so it needs the
           # write GITHUB_TOKEN in-shell anyway — no point isolating a read-only
