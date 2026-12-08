@@ -1,19 +1,4 @@
-{ lib, pkgs, ... }:
-let
-  # Ring the terminal bell when a Codex turn finishes.
-  codexNotify = pkgs.writeShellScriptBin "codex-notify" ''
-    set -eu
-    payload="''${1:-}"
-    [ -n "$payload" ] || exit 0
-
-    # Keep behavior stable if codex adds more events: only notify for agent-turn-complete.
-    printf '%s' "$payload" | ${lib.getExe pkgs.jq} -e '.type == "agent-turn-complete"' >/dev/null 2>&1 || exit 0
-
-    if [ -t 1 ]; then
-      printf '\a' || true
-    fi
-  '';
-in
+{ pkgs, ... }:
 {
   # For the T3 Code desktop app in home/default.nix: its local server reads
   # the same machine policy as the vps's.
@@ -23,7 +8,6 @@ in
     enable = true;
     browser = pkgs.google-chrome;
     codex.config = {
-      notify = [ (lib.getExe codexNotify) ];
       sandbox_mode = "workspace-write";
       sandbox_workspace_write.network_access = true;
       approval_policy = "on-request";
