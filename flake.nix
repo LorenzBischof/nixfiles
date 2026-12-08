@@ -78,14 +78,13 @@
     # costs closure/eval size; CI pushes it to our cache like everything else.
     nix-amd-ai.url = "github:noamsto/nix-amd-ai";
     nixos-agent-test-vm.url = "github:lorenzbischof/nixos-agent-test-vm";
-    # Galaxus/Digitec product search, for the MCP server on vps. Upstream ships no
-    # flake.nix, so this is a plain source pin - of the TypeScript only. The
-    # persisted GraphQL query hashes it replays rotate whenever the shop deploys a
-    # new frontend, and those live in packages/galaxus-mcp/operations.json, which
-    # overrides the copy in this tree: a rotation is an edit there, not a bump
-    # here. This pin moves only for actual code changes.
+    # Galaxus/Digitec product search, for the MCP server on vps. Our own fork, with
+    # no flake.nix, so this is a plain source pin. The persisted GraphQL query
+    # hashes it replays rotate whenever the shop deploys a new frontend; the fork
+    # re-captures them nightly in CI into its src/operations.json, so a rotation
+    # is a merge there and a bump of this pin here.
     galaxus-mcp = {
-      url = "github:zurchpet/galaxus-mcp";
+      url = "github:LorenzBischof/galaxus-mcp";
       flake = false;
     };
     # basic-memory pins its dependencies exactly and tests only that set, which

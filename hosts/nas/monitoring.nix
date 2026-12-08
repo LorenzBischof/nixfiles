@@ -231,8 +231,9 @@ in
               # persisted GraphQL operations, and the shop rotates their hashes
               # whenever it deploys a new frontend - which breaks every tool using
               # a rotated one. The daily check on vps exports how many operations
-              # it no longer accepts; nothing re-captures them unattended, so this
-              # is a do-something alert, not a wait-and-see one.
+              # it no longer accepts. The fork's nightly CI only opens a PR, which
+              # still needs merging and a flake bump, so this is a do-something
+              # alert, not a wait-and-see one.
               - alert: GalaxusHashesStale
                 expr: galaxus_stale_operation_hashes > 0
                 for: 2h
@@ -240,7 +241,7 @@ in
                   severity: warning
                 annotations:
                   summary: "Galaxus query hashes have rotated ({{ $value }} stale)"
-                  description: "The shop no longer accepts {{ $value }} of the persisted query hashes, so galaxus-mcp tools are failing. Re-capture them with the galaxus-refresh-hashes skill, which updates packages/galaxus-mcp/operations.json, then switch vps."
+                  description: "The shop no longer accepts {{ $value }} of the persisted query hashes, so galaxus-mcp tools are failing. Follow the galaxus-refresh-hashes skill, then switch vps."
               # The check itself going quiet hides a rotation, so alert on the
               # metric ageing out. last_over_time bridges scrape gaps; the daily
               # timer means 3 days is several missed runs, not one late one.

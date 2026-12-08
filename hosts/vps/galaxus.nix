@@ -82,11 +82,7 @@ in
   # small request per operation - and exports the answer for the alert on nas
   # to pick up.
   #
-  # Re-capturing them is .agents/skills/galaxus-refresh-hashes, into
-  # packages/galaxus-mcp/operations.json. It needs the storefront HTML and JS
-  # bundles, which this host was once refused; on 2026-12-01 the skill's
-  # refresh.py captured every hash from vps itself under xvfb-run, with no bot
-  # check.
+  # Re-capturing them is .agents/skills/galaxus-refresh-hashes.
   systemd.services.galaxus-hash-check = {
     description = "Check the Galaxus persisted query hashes are still accepted";
     environment.GALAXUS_METRICS_FILE = "%t/galaxus-hash-check/galaxus-hashes.prom";
