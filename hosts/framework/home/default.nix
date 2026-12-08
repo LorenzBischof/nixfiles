@@ -10,6 +10,20 @@
 }:
 let
   flmModels = import ../../../modules/home/ai/flm-models.nix;
+  # gh with the agenix token (`github.com=TOKEN`), also for processes no
+  # shell started, such as T3 Code's desktop app from the launcher. A token
+  # the caller set wins; without one in the file, gh uses its own login.
+  gh = pkgs.writeShellApplication {
+    name = "gh";
+    text = ''
+      file=/run/agenix/github-token
+      if [[ -z ''${GH_TOKEN-}''${GITHUB_TOKEN-} && -r $file &&
+        $(< "$file") =~ (^|[[:space:]])github\.com=([^[:space:]]+) ]]; then
+        export GH_TOKEN=''${BASH_REMATCH[2]}
+      fi
+      exec ${lib.getExe pkgs.github-cli} "$@"
+    '';
+  };
 in
 {
   imports = [
@@ -140,6 +154,7 @@ in
       t3code = llm-agents.t3code.override { providerPackages = [ ]; };
     })
     github-cli
+    (lib.hiPrio gh)
     mullvad-browser
     keepassxc
     gnumake
@@ -323,9 +338,6 @@ in
   };
 
   programs.zsh.initContent = lib.mkAfter ''
-    if [[ -r /run/agenix/github-token ]]; then
-      export GH_TOKEN=$(grep -oP '(?<=github\.com=)\S+' /run/agenix/github-token)
-    fi
     # Home Assistant's mcp_server, for .mcp.json. Exported rather than written
     # into .mcp.json because that file is checked into a public repo and the
     # domain is a nix-secrets value. It authenticates with a long-lived access
