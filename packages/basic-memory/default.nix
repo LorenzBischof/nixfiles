@@ -29,32 +29,18 @@ let
 
   workspace = inputs.uv2nix.lib.workspace.loadWorkspace { workspaceRoot = src.outPath; };
 
-  # Ship only an sdist, built with setuptools they never declare.
-  setuptoolsSdists = [
-    "pybars3"
-    "pymeta3"
-  ];
-
-  pyprojectOverrides =
-    final: prev:
-    lib.genAttrs setuptoolsSdists (
-      name:
-      prev.${name}.overrideAttrs (old: {
-        nativeBuildInputs = old.nativeBuildInputs ++ final.resolveBuildSystem { setuptools = [ ]; };
-      })
-    )
-    // {
-      basic-memory = prev.basic-memory.overrideAttrs (old: {
-        # uv2nix reports a dynamic version as 0.0.0; mkApplication takes it from here.
-        inherit version;
-        # The source is already this release; only the reported version was wrong.
-        __intentionallyOverridingVersion = true;
-        # uv-dynamic-versioning reads this instead of asking git.
-        env = (old.env or { }) // {
-          UV_DYNAMIC_VERSIONING_BYPASS = version;
-        };
-      });
-    };
+  pyprojectOverrides = _final: prev: {
+    basic-memory = prev.basic-memory.overrideAttrs (old: {
+      # uv2nix reports a dynamic version as 0.0.0; mkApplication takes it from here.
+      inherit version;
+      # The source is already this release; only the reported version was wrong.
+      __intentionallyOverridingVersion = true;
+      # uv-dynamic-versioning reads this instead of asking git.
+      env = (old.env or { }) // {
+        UV_DYNAMIC_VERSIONING_BYPASS = version;
+      };
+    });
+  };
 
   pythonSet = (callPackage inputs.pyproject-nix.build.packages { python = python3; }).overrideScope (
     lib.composeManyExtensions [

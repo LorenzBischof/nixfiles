@@ -90,16 +90,16 @@
     "basic-memory": {
       "flake": false,
       "locked": {
-        "lastModified": 1793317492,
-        "narHash": "sha256-ClSY1QB11+KmohBZSrjA0IwuWmj813ayKY6zDOT4YNw=",
+        "lastModified": 1796580037,
+        "narHash": "sha256-KBFZA2E5xlCkfU+eCP7/D+13/EtYdhh49mAxOMZjI9U=",
         "owner": "basicmachines-co",
         "repo": "basic-memory",
-        "rev": "c9bd187b83baba549d5cd16bacc180f8023d51c8",
+        "rev": "51036fbadc850dc1686dcb9c22df76885d153201",
         "type": "github"
       },
       "original": {
         "owner": "basicmachines-co",
-        "ref": "v1.0.0",
+        "ref": "v1.1.0",
         "repo": "basic-memory",
         "type": "github"
       }
