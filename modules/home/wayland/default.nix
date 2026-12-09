@@ -244,7 +244,7 @@ in
             [con_id="__focused__" app_id="org.keepassxc.KeePassXC"] exec wtype -M ctrl u -m ctrl
           '';
           "${mod}+q" = ''
-            [con_id="__focused__" app_id="^(?!foot|org.keepassxc.KeePassXC|Logseq).*$"] kill; [con_id="__focused__" app_id="foot"] exec wtype -M ctrl d -m ctrl; [con_id=__focused__ app_id="org.keepassxc.KeePassXC" tiling] move scratchpad; [con_id=__focused__ app_id="Logseq" tiling] move scratchpad; [con_id=__focused__ floating] floating disable
+            [con_id="__focused__" app_id="^(?!foot|org.keepassxc.KeePassXC|logseq-og).*$"] kill; [con_id="__focused__" app_id="foot"] exec wtype -M ctrl d -m ctrl; [con_id=__focused__ app_id="org.keepassxc.KeePassXC" tiling] move scratchpad; [con_id=__focused__ app_id="logseq-og" tiling] move scratchpad; [con_id=__focused__ floating] floating disable
           '';
           "${mod}+a" = "exec ${pkgs.fuzzel}/bin/fuzzel";
           "${mod}+n" = "exec ${lockSession}";
@@ -258,7 +258,7 @@ in
             [app_id="org.keepassxc.KeePassXC" tiling] focus; [app_id="org.keepassxc.KeePassXC" floating] scratchpad show
           '';
           "${mod}+g" = ''
-            [app_id="Logseq" tiling] focus; [app_id="Logseq" floating] scratchpad show
+            [app_id="logseq-og" tiling] focus; [app_id="logseq-og" floating] scratchpad show
           '';
           "${mod}+x" = "exec warpd --hint";
           "--no-repeat ssharp" = "exec voxtype record start";
