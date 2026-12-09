@@ -60,8 +60,6 @@ in
       codex.config.plugins."basic-memory@nixos".mcp_servers.basic-memory.tools =
         lib.genAttrs
           [
-            "write_note"
-            "edit_note"
             "bm_write"
             "bm_edit"
           ]
