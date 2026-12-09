@@ -61,6 +61,7 @@
           "agents-push-org"
           "cloudflare-dns-token"
           "cooklang-deploy-key"
+          "hindsight-token"
           "mcp-nginx-auth"
           "nix-daemon-aws-credentials"
           "ovis-token"
