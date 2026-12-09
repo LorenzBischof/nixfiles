@@ -14,3 +14,4 @@ pkgdiff.txt
 relnotes.txt
 inputdiff.txt
 input-diffs
+__pycache__/
