@@ -19,10 +19,6 @@
       url = "github:lorenzbischof/nix-secrets";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    numen = {
-      url = "github:LorenzBischof/numen-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";

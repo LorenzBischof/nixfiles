@@ -23,7 +23,7 @@ the moment before the first ask, is taken for a tap. Either way an error only
 ever counts a touch that wasn't a tap, never misses one that was.
 
 Only hardware counts: wtype types through Wayland, not evdev, and uinput
-devices such as dotool's are skipped, so typing by software never counts.
+devices are skipped, so typing by software never counts.
 
 The directory it is in is the service's own, 0750 and of the users group, so
 system services can't read it either.

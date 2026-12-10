@@ -674,26 +674,6 @@
         "type": "github"
       }
     },
-    "numen": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1793312399,
-        "narHash": "sha256-pb4mtOpDEmOmxUoj4zt76Gila4pwHUllEMBqZraQnRY=",
-        "owner": "LorenzBischof",
-        "repo": "numen-nix",
-        "rev": "b4c3c1e4117b86d7ce2836a5b838146bace82f7c",
-        "type": "github"
-      },
-      "original": {
-        "owner": "LorenzBischof",
-        "repo": "numen-nix",
-        "type": "github"
-      }
-    },
     "pre-commit": {
       "inputs": {
         "flake-compat": "flake-compat",
@@ -783,7 +763,6 @@
         "nixos-hardware": "nixos-hardware",
         "nixpkgs": "nixpkgs_3",
         "nixpkgs-umap": "nixpkgs-umap",
-        "numen": "numen",
         "pyproject-build-systems": "pyproject-build-systems",
         "pyproject-nix": "pyproject-nix",
         "treefmt-nix": "treefmt-nix",
