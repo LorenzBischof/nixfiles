@@ -226,6 +226,7 @@
           # claude-code-action instead of letting it run its own install.
           claude-code = inputs.llm-agents.packages.${system}.claude-code;
           cooklang-mcp = pkgs.callPackage ./packages/cooklang-mcp { };
+          computer-use-linux = pkgs.callPackage ./packages/computer-use-linux.nix { };
           dumbpipe = pkgs.callPackage ./packages/dumbpipe.nix { };
           galaxus-mcp = pkgs.callPackage ./packages/galaxus-mcp { src = inputs.galaxus-mcp; };
           prometheus-restic-exporter = pkgs.callPackage ./packages/prometheus-restic-exporter.nix { };
