@@ -100,7 +100,6 @@ just switch            # activate for this host; `just switch nas` for a remote 
 just test              # same, without persisting
 nix flake check        # evaluate every host and package
 nix build .#nixosConfigurations.<host>.config.system.build.toplevel   # build only
-home-manager switch --flake .#bischoflo                               # WSL, standalone
 ```
 
 ## Validating runtime behaviour

@@ -221,18 +221,6 @@
           };
         };
       };
-      homeConfigurations = {
-        bischoflo = home-manager.lib.homeManagerConfiguration {
-          inherit pkgs;
-          modules = [
-            ./hosts/wsl/home.nix
-            nix-index-database.homeModules.nix-index
-            {
-              programs.nix-index-database.comma.enable = true;
-            }
-          ];
-        };
-      };
       formatter = forAllSystems (system: treefmtEval.${system}.config.build.wrapper);
       checks = forAllSystems (
         system:
