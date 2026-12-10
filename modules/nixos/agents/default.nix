@@ -89,6 +89,8 @@ in
     environment.systemPackages = [
       wrappers.claude
       wrappers.codex
+      # Antigravity's agent CLI (`agy`), for T3 Code to offer as a provider.
+      pkgs.antigravity-cli
       # Agents reach for python3 for one-off scripting; without it they fall
       # back to awk and sed, which is where the fiddly mistakes come from.
       pkgs.python3
