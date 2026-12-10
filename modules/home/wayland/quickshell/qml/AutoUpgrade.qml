@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import Quickshell.Io
 
@@ -5,6 +7,9 @@ import Quickshell.Io
 // (modules/nixos/autoupgrade.nix): whether a run is going, whether the last
 // one failed, and why its check skipped, which the check gives as its exit
 // status.
+//
+// A left click opens a dropdown (AutoUpgradeMenu.qml) with the deployed
+// commit, its generation and the last check, and a row to upgrade now.
 BarModule {
     id: root
 
@@ -16,6 +21,11 @@ BarModule {
     // A skip by the check is "exec-condition", not a failure.
     readonly property bool failed: !["success", "exec-condition"].includes(root.unit?.result ?? "success")
     readonly property var condition: root.unit?.condition ?? null
+
+    // What the dropdown shows beyond the unit, from Config.upgradeInfo. Kept
+    // across openings, so a reopened panel shows the last answer while the
+    // next one is fetched rather than a blank.
+    property var info: null
 
     visible: Config.autoUpgrade
 
@@ -68,6 +78,90 @@ BarModule {
         default:
             return "Up to date";
         }
+    }
+
+    // The dropdown's one-line version of the tooltip.
+    readonly property string summary: {
+        if (root.unit === null)
+            return "Status unknown";
+        if (root.unit.load !== "loaded")
+            return "Off: dirty tree";
+        if (root.running)
+            return root.upgrading ? "Upgrading" : "Checking";
+        if (root.failed)
+            return "Last upgrade failed";
+        switch (root.condition) {
+        case 2:
+            return "Ahead of main";
+        case 3:
+            return "Not on GitHub";
+        case 4:
+            return "GitHub unreachable";
+        case 5:
+            return "Paused";
+        default:
+            return "Up to date";
+        }
+    }
+
+    dropdown: menu
+
+    Component {
+        id: menu
+
+        AutoUpgradeMenu {
+            icon: root.text
+            summary: root.summary
+            running: root.running
+            canStart: root.unit?.load === "loaded"
+            info: root.info
+
+            onUpgradeNow: start.running = true
+            onOpenCommit: url => {
+                Qt.openUrlExternally(url);
+                root.closeDropdown();
+            }
+        }
+    }
+
+    // Read on each opening, and again when a run ends under an open panel,
+    // since that is when the check time, and after an upgrade the whole
+    // deployment, moves.
+    onDropdownOpenChanged: if (root.dropdownOpen)
+        root.refreshInfo()
+    onRunningChanged: if (!root.running && root.dropdownOpen)
+        root.refreshInfo()
+
+    // Setting running on a query already under way does nothing, and its
+    // answer would predate the run that just ended: start it over instead.
+    function refreshInfo(): void {
+        infoQuery.running = false;
+        infoQuery.running = true;
+    }
+
+    Process {
+        id: infoQuery
+
+        command: [Config.upgradeInfo]
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    root.info = JSON.parse(this.text);
+                } catch (e) {
+                    root.info = null;
+                }
+            }
+        }
+    }
+
+    // A system unit: polkit lets the active session start this one without
+    // asking (hosts/framework/nixos/autoupgrade.nix). --no-block, since the
+    // upgrade itself takes minutes and the unit watch reports it as it goes.
+    Process {
+        id: start
+
+        command: [Config.systemctl, "start", "--no-block", "--no-ask-password", "nixos-upgrade.service"]
     }
 
     // Breathes while an upgrade is going, as AutoDictate does while it

@@ -20,6 +20,68 @@ let
     libraries = [ pkgs.python3Packages.jeepney ];
   } (builtins.readFile ./unit-watch.py);
 
+  # What the upgrade dropdown shows, read when it opens and when a run ends
+  # under it: the running system's revision and generation, when that
+  # generation was made and when the last check finished, and from GitHub the
+  # commit's message and how far main has moved past it. Human-paced, so the
+  # unauthenticated rate limit it shares with the upgrade's own check is not
+  # at risk. The repo is the one that check compares against
+  # (modules/nixos/autoupgrade.nix).
+  upgradeInfo = pkgs.writeShellApplication {
+    name = "upgrade-info";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.jq
+      pkgs.systemd
+    ];
+    text = ''
+      repo=LorenzBischof/nixfiles
+      rev=$(/run/current-system/sw/bin/nixos-version --configuration-revision 2>/dev/null || true)
+      running=$(readlink -f /run/current-system)
+      generation=null
+      switched=null
+      # A specialisation counts as the generation it belongs to.
+      for link in /nix/var/nix/profiles/system-*-link; do
+        for system in "$link" "$link"/specialisation/*; do
+          if [ "$(readlink -f "$system")" = "$running" ]; then
+            generation=$(basename "$link" | cut -d- -f2)
+            # The link is made with the generation, by the switch or boot
+            # that installed it.
+            switched=$(stat -c %Y "$link")
+            break 2
+          fi
+        done
+      done
+      checked=$(systemctl show -P InactiveEnterTimestamp --timestamp=unix nixos-upgrade.service 2>/dev/null || true)
+      checked=''${checked#@}
+      [ -n "$checked" ] || checked=null
+
+      commit=null
+      # A dirty tree's revision ends in -dirty and is on no remote. Whatever
+      # stops the lookup -- unpushed, offline, rate-limited -- the bar's
+      # summary row already says, from the upgrade's own check.
+      if [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+        # base_commit is the deployed one; ahead_by counts what main has
+        # beyond it. per_page trims the commit list, not the file list, so
+        # far behind main this is a larger download.
+        commit=$(curl -sf --max-time 10 "https://api.github.com/repos/$repo/compare/$rev...HEAD?per_page=1" \
+          | jq -c '{message: .base_commit.commit.message, date: .base_commit.commit.committer.date, status, behind: .ahead_by}' \
+          2>/dev/null) || commit=null
+      fi
+
+      jq -nc \
+        --arg rev "$rev" \
+        --arg url "https://github.com/$repo/commit/$rev" \
+        --argjson generation "$generation" \
+        --argjson switched "$switched" \
+        --argjson checked "$checked" \
+        --argjson commit "$commit" \
+        '{rev: $rev, generation: $generation, switched: $switched, checked: $checked,
+          commit: (if $commit then $commit + {url: $url} else null end)}'
+    '';
+  };
+
   idleInhibitUnit = "idle-inhibit.service";
 
   # Reports the reasons of every active idle inhibitor, and whether the one
@@ -483,6 +545,7 @@ let
         // `enable` rather than `enabled`: a dirty deploy leaves the unit out,
         // which the module shows as auto-upgrade off.
         readonly property bool autoUpgrade: ${lib.boolToString osConfig.my.system.autoUpgrade.enable}
+        readonly property string upgradeInfo: ${builtins.toJSON (lib.getExe upgradeInfo)}
         readonly property string systemctl: ${builtins.toJSON (lib.getExe' pkgs.systemd "systemctl")}
 
         FontMetrics {
