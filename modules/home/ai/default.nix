@@ -89,7 +89,10 @@ let
   };
 
   t3VoiceLogin = pkgs.writers.writePython3Bin "t3-voice-login" {
-    flakeIgnore = [ "E501" ];
+    flakeIgnore = [
+      "E501"
+      "W503" # black breaks before binary operators
+    ];
     makeWrapperArgs = [
       "--prefix"
       "PATH"

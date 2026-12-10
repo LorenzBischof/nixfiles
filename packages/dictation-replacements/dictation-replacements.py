@@ -125,7 +125,11 @@ def journal(since):
 
 
 def claude_prompt(record):
-    if record.get("type") != "user" or record.get("isSidechain") or record.get("isMeta"):
+    if (
+        record.get("type") != "user"
+        or record.get("isSidechain")
+        or record.get("isMeta")
+    ):
         return None
     content = record.get("message", {}).get("content")
     if isinstance(content, str):
@@ -273,7 +277,9 @@ def main():
     for when, text in prompts(roots, start):
         pairs = set()  # a segment and its utterance's revisions repeat a fix
         for t, said in heard:
-            if when - window <= t <= when and (pair := correction(said, text, args.context)):
+            if when - window <= t <= when and (
+                pair := correction(said, text, args.context)
+            ):
                 pairs.add((pair[0].lower(), pair[1]))
         for before, after in pairs:
             found[before, after].append({"time": when.isoformat(), "prompt": text})

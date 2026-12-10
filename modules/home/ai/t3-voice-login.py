@@ -25,12 +25,19 @@ from pathlib import Path
 BASE = "http://127.0.0.1:3773"
 SCOPE = "orchestration:read orchestration:operate"
 state_home = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-token_file = Path(sys.argv[1]) if len(sys.argv) > 1 else state_home / "auto-dictate/t3-token.json"
+token_file = (
+    Path(sys.argv[1])
+    if len(sys.argv) > 1
+    else state_home / "auto-dictate/t3-token.json"
+)
 
 
 def post(path, data, form=False):
     if form:
-        body, kind = urllib.parse.urlencode(data).encode(), "application/x-www-form-urlencoded"
+        body, kind = (
+            urllib.parse.urlencode(data).encode(),
+            "application/x-www-form-urlencoded",
+        )
     else:
         body, kind = json.dumps(data).encode(), "application/json"
     request = urllib.request.Request(BASE + path, body, {"content-type": kind})
@@ -73,19 +80,27 @@ client = post(
     },
 )
 verifier = secrets.token_urlsafe(48)
-challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+challenge = (
+    base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+    .rstrip(b"=")
+    .decode()
+)
 state = secrets.token_urlsafe(16)
-url = BASE + "/oauth/mcp/authorize?" + urllib.parse.urlencode(
-    {
-        "response_type": "code",
-        "client_id": client["client_id"],
-        "redirect_uri": redirect,
-        "scope": SCOPE,
-        "state": state,
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-        "resource": BASE + "/mcp",
-    }
+url = (
+    BASE
+    + "/oauth/mcp/authorize?"
+    + urllib.parse.urlencode(
+        {
+            "response_type": "code",
+            "client_id": client["client_id"],
+            "redirect_uri": redirect,
+            "scope": SCOPE,
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": BASE + "/mcp",
+        }
+    )
 )
 print(f"Approve voice mode in T3 Code: {url}", flush=True)
 subprocess.run(["xdg-open", url], check=False)
