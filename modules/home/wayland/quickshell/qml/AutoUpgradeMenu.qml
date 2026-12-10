@@ -2,8 +2,9 @@ import QtQuick
 import Quickshell.Services.UPower
 
 // Contents of the auto-upgrade dropdown: where the upgrade stands, what is
-// deployed (the commit, its generation) and when it was last checked, and a
-// row that starts an upgrade now instead of at the next timer tick.
+// deployed (the commit, its generation) and when it was last checked, a
+// switch for the timer, and a row that starts an upgrade now instead of at
+// the next timer tick.
 Column {
     id: root
 
@@ -12,9 +13,12 @@ Column {
     required property string summary
     required property bool running
     required property bool canStart
+    required property bool scheduled
+    required property bool canSchedule
     required property var info
 
     signal upgradeNow
+    signal toggleSchedule
     signal openCommit(string url)
 
     readonly property var commit: root.info?.commit ?? null
@@ -110,6 +114,18 @@ Column {
 
     MenuSeparator {
         width: parent.width
+    }
+
+    MenuRow {
+        width: parent.width
+        interactive: root.canSchedule
+
+        icon: "󰅠"
+        text: "Auto-upgrade"
+        checked: root.scheduled
+        detail: root.scheduled ? "on" : "off"
+
+        onClicked: root.toggleSchedule()
     }
 
     // Starts the unit itself, so the same check runs first: up to date, ahead
