@@ -84,6 +84,8 @@ BarModule {
             return "Up to date as of the last check that reached GitHub";
         case 5:
             return "Paused after a rollback or test build. Switch forward to resume.";
+        case 6:
+            return "Main is newer. Waiting for its build in the binary cache.";
         default:
             return "Up to date";
         }
@@ -110,6 +112,8 @@ BarModule {
             return "GitHub unreachable";
         case 5:
             return "Paused";
+        case 6:
+            return "Awaiting cache";
         default:
             return "Up to date";
         }

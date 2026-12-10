@@ -67,7 +67,7 @@ desc="$(git log --format=%s -1 "$rev" 2>/dev/null)"; desc="${desc:-(no message)}
 status="$(curl -s "https://api.github.com/repos/$slug/compare/HEAD...$rev" | jq -r '.status // .message // "no-response"')"
 case "$status" in
   identical) report "$host runs $sha \"$desc\" — identical to main; auto-upgrade healthy, nothing to do." ;;
-  behind|diverged) report "$host runs $sha \"$desc\" — $status relative to main; the next timer run will upgrade. Healthy." ;;
+  behind|diverged) report "$host runs $sha \"$desc\" — $status relative to main. Auto-upgrade waits for the host build to be available in the binary cache." ;;
   ahead)     : ;;  # exists on remote but unmerged — analyse below
   404|"Not Found") : ;;  # not on remote — analyse below
   *)         report "$host runs $sha \"$desc\" — GitHub compare inconclusive ($status: rate-limited or bad rev)." ;;

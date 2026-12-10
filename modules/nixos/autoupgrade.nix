@@ -235,10 +235,11 @@ in
           #   3  local commit missing on the remote (not pushed)
           #   4  GitHub unreachable / rate-limited
           #   5  rolled back, or running a `nixos-rebuild test` build
-          # All non-zero codes are skips -- systemd treats an ExecCondition exit
-          # of 1..254 as "skipped", not "failed". (A battery skip is handled by
-          # ConditionACPower below, which stops the unit before it ever runs, so
-          # it does not reach this script.)
+          #   6  main's build for this host is not fully in the binary cache yet
+          # 255  main failed to evaluate, or the binary cache is unreachable
+          # systemd treats 1..254 as "skipped" and 255 as "failed". (A battery
+          # skip is handled by ConditionACPower below, which stops the unit
+          # before it ever runs, so it does not reach this script.)
           ExecCondition = pkgs.writeShellScript "check-upgrade-conditions" ''
             # Someone chose these, so hold off until they switch forward by hand:
             # a rollback points the profile below its newest generation, and a
@@ -261,8 +262,32 @@ in
                 echo "Running a build that is no generation (nixos-rebuild test). Skipping until a manual switch."
                 exit 5
             fi
-            status="$(${pkgs.curl}/bin/curl -s "https://api.github.com/repos/lorenzbischof/nixfiles/compare/HEAD...${rev}" | ${pkgs.jq}/bin/jq -r .status)"
+            compare="$(${pkgs.curl}/bin/curl -s "https://api.github.com/repos/lorenzbischof/nixfiles/compare/HEAD...${rev}")"
+            status="$(${pkgs.jq}/bin/jq -r .status <<< "$compare")"
             if [ "$status" = "behind" ] || [ "$status" = "diverged" ]; then
+                head="$(${pkgs.jq}/bin/jq -r .base_commit.sha <<< "$compare")"
+                # CI caches the runtime closure of the revisionless toplevel. The
+                # live one differs only where it embeds the revision, which this
+                # host builds itself.
+                out="$(nix eval --raw \
+                    "${cfg.flake}/$head#nixosConfigurations.${config.networking.hostName}.config.system.build.toplevelWithoutRevision.outPath")" || exit 255
+                # The output path, not the derivation: a derivation lists its
+                # allowSubstitutes = false parts as to be built even when the
+                # cache has them. A bare path can only be fetched, and any path
+                # of its closure the cache lacks, e.g. while CI is still
+                # uploading, is reported as one it doesn't know how to build.
+                # The dry run exits 0 either way. The TTL makes the daemon ask
+                # again about misses it cached on an earlier run (--refresh
+                # would not reach the daemon).
+                dry="$(nix build --dry-run --option narinfo-cache-negative-ttl 0 "$out" 2>&1)" || exit 255
+                if [[ $dry == *"disabling binary cache"* ]]; then
+                    echo "A binary cache is unreachable:"
+                    echo "$dry"
+                    exit 255
+                elif [[ $dry == *"don't know how to build"* ]]; then
+                    echo "Build of $head is not fully in the binary cache yet. Waiting."
+                    exit 6
+                fi
                 echo "Commit ${rev} is $status relative to the default branch. Updating..."
             elif [ "$status" = "ahead" ]; then
                 echo "Commit ${rev} is ahead of the default branch. Did you merge your PR?"
