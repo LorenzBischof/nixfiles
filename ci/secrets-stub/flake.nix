@@ -45,7 +45,6 @@
           "authelia-users"
           "cloudflare-dns-token"
           "dawarich-oidc-env"
-          "hedgedoc-env"
           "nix-daemon-aws-credentials"
           "offline-backup-password"
           "outline-oidc-secret"

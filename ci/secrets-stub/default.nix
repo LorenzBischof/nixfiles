@@ -18,7 +18,6 @@
 
   authelia-clients-audiobookshelf = "$plaintext$ci-stub";
   authelia-clients-dawarich = "$plaintext$ci-stub";
-  authelia-clients-hedgedoc = "$plaintext$ci-stub";
   authelia-clients-outline = "$plaintext$ci-stub";
   authelia-clients-umap = "$plaintext$ci-stub";
 
