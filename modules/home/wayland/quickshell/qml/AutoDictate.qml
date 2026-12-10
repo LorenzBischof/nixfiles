@@ -17,7 +17,7 @@ import Quickshell.Io
 BarModule {
     id: root
 
-    property var unit: null
+    readonly property var unit: watch.current
 
     readonly property string activeState: root.unit?.active ?? "inactive"
     readonly property bool running: root.activeState === "active" || root.activeState === "activating" || root.activeState === "reloading"
@@ -132,31 +132,11 @@ BarModule {
         id: toggle
     }
 
-    Process {
+    UnitWatch {
         id: watch
 
-        running: Config.autoDictate
-        command: [Config.unitWatch, "session", "auto-dictate.service"]
-
-        stdout: SplitParser {
-            onRead: line => {
-                try {
-                    root.unit = JSON.parse(line);
-                } catch (e) {
-                    root.unit = null;
-                }
-            }
-        }
-
-        // The subscription is the only thing keeping this current; a restart
-        // greets with the state again.
-        onExited: watchRestart.restart()
-    }
-
-    Timer {
-        id: watchRestart
-
-        interval: 5000
-        onTriggered: watch.running = true
+        bus: "session"
+        unit: "auto-dictate.service"
+        watching: Config.autoDictate
     }
 }
