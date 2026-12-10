@@ -207,10 +207,9 @@ in
       default = "coordinator";
       description = ''
         The coordinator project's title in T3, which voice mode finds its
-        threads by. Its folder, ~/.local/share/<project>, gets a Claude Code
-        output style for coordinating: short spoken replies to what is said,
-        normal ones to what is typed. Add the folder to T3 as a project of
-        that title.
+        threads by. Its folder, ~/.local/share/<project>, gets the
+        coordinator's instructions. Add the folder to T3 as a project of that
+        title.
       '';
     };
   };
@@ -376,25 +375,25 @@ in
     ];
 
     xdg.dataFile = lib.optionalAttrs coordinatorCfg.enable {
-      # The coordinator project's folder: every Claude Code thread in it hands
-      # work to other threads, answering a spoken message (voice mode ends
-      # each with "[spoken]") in short spoken sentences and a typed one
-      # normally. T3 can't set an output style per thread, so a task thread
-      # launched into this folder gets the style too; its first lines tell
-      # such a thread to drop it.
+      # The coordinator project's folder: every thread in it, Claude or
+      # Codex, hands work to other threads, answering a spoken message (voice
+      # mode ends each with "[spoken]") in short spoken sentences and a typed
+      # one normally. CLAUDE.md is the same file as AGENTS.md rather than an
+      # @AGENTS.md import, which would resolve next to the link's target in
+      # /nix/store and load nothing. A task thread launched into this folder
+      # gets the instructions too; their first lines tell it to ignore them.
       #
-      # TODO: The style launches task threads with t3_thread_launch and waits
-      # on each in a background subagent, because T3's delegate_task refuses
-      # a local child in another project (the coordinator project holds no
-      # code), and a launched thread never wakes its launcher: only
-      # delegate_task children do. https://github.com/pingdotgg/t3code/issues/30329, still
-      # open on T3 Code 0.1.12 as of 2026-12. Drop the background wait and
-      # switch the style to delegate_task with target.projectId once T3 ships
+      # TODO: The instructions launch task threads with t3_thread_launch and
+      # wait on each in a background subagent, because T3's delegate_task
+      # refuses a local child in another project (the coordinator project
+      # holds no code), and a launched thread never wakes its launcher: only
+      # delegate_task children do.
+      # https://github.com/pingdotgg/t3code/issues/30329, still open on T3
+      # Code 0.1.12 as of 2026-12. Drop the background wait and switch the
+      # instructions to delegate_task with target.projectId once T3 ships
       # https://github.com/pingdotgg/t3code/pull/28859.
-      "${coordinatorCfg.project}/.claude/output-styles/coordinator.md".source = ./coordinator-style.md;
-      "${coordinatorCfg.project}/.claude/settings.json".text = builtins.toJSON {
-        outputStyle = "Coordinator";
-      };
+      "${coordinatorCfg.project}/AGENTS.md".source = ./coordinator.md;
+      "${coordinatorCfg.project}/CLAUDE.md".source = ./coordinator.md;
     };
 
     home.file = {

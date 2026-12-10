@@ -770,7 +770,7 @@ class T3:
 
 def speakable(text):
     """The text as it should sound: Markdown taken out, code and tables left
-    to the screen. The voice output style asks for none of it, but a reply
+    to the screen. The coordinator instructions ask for none of it, but a reply
     may still carry some. A streaming reply's text is final up to the first
     markup still open (OPEN_MARKUP), so speak() reads only that far."""
     text = re.sub(r"```.*?(?:```|$)", " ", text, flags=re.S)
