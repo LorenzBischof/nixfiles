@@ -53,7 +53,7 @@ A single-node k3s cluster runs here as your own rootless user service (`hosts/vp
 
 Nix flakes only see files git tracks: `git add` new files before `nix build` or `nix flake check`.
 
-Keep a branch's history the way it should land on main: one logical change per commit, each with a message that is still true. A fix to a commit that isn't on main yet goes into that commit rather than on top: `git commit --fixup=SHA`, then `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash origin/main`, and push with `--force-with-lease`. A separate change gets a separate commit. Rewrite only branches on the fork, never main.
+Keep a branch's history the way it should land on main: one logical change per commit, each with a message that is still true. A fix to a commit that isn't on main yet goes into that commit rather than on top: `git commit --fixup=SHA`, then `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash origin/main`, and push with `--force-with-lease`. A separate change gets a separate commit. Rewrite only branches on the fork, open PR or not, never main.
 
 ### Unrelated tasks
 
