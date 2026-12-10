@@ -377,6 +377,9 @@ in
   # nixpkgs enables along with it, stays off: ssh talks to the YubiKey directly.
   services.gnome.gnome-keyring.enable = true;
   services.gnome.gcr-ssh-agent.enable = false;
+  # The AT-SPI bus, for computer-use-linux's accessibility trees. Disabled,
+  # NixOS sets NO_AT_BRIDGE=1 and GTK_A11Y=none, so no app exposes one.
+  services.gnome.at-spi2-core.enable = true;
 
   programs = {
     nix-index-database.comma.enable = true;
