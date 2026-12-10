@@ -75,14 +75,6 @@ let
             include ${autheliaLocation};
           '';
         };
-        # Sadly I did not figure out how to avoid infinite recursion
-        #(lib.mapAttrs (name: locationConfig:
-        #    lib.mkIf (name != "/authelia") {
-        #    extraConfig = ''
-        #      include ${autheliaRequest};
-        #    '';
-        #    }
-        #  ) config.locations)
       };
     };
   locationOptions =

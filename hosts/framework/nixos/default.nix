@@ -235,7 +235,6 @@ in
   };
 
   services.thermald.enable = true;
-  #services.auto-cpufreq.enable = true;
 
   security.polkit.enable = true;
 
@@ -357,7 +356,6 @@ in
   console.keyMap = "adnw";
 
   services.libinput.enable = true;
-  # services.xserver.desktopManager.xterm.enable = false;
   programs.sway.enable = true;
 
   services.greetd = {

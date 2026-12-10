@@ -43,13 +43,11 @@
       url = "github:numtide/llm-agents.nix";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.treefmt-nix.follows = "treefmt-nix";
-      #inputs.blueprint.inputs.nixpkgs.follows = "nixpkgs";
     };
     lanzaboote = {
       url = "github:nix-community/lanzaboote";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    #nixpkgs-umap.url = "github:LorenzBischof/nixpkgs/push-toztvqvvsxnk";
     nixpkgs-umap.url = "github:LorenzBischof/nixpkgs/push-ptpxqyykswtl";
     asustor-platform-driver = {
       url = "github:mafredri/asustor-platform-driver";

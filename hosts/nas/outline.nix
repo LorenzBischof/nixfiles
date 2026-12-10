@@ -59,11 +59,6 @@ in
     }
   ];
 
-  # services.restic.backups.daily.paths = [
-  #   config.services.hedgedoc.settings.db.storage
-  #   config.services.hedgedoc.settings.uploadsPath
-  # ];
-
   my.homelab.ports = [ config.services.outline.port ];
   my.homelab.dashboard.Services.Notes.href = "https://${outlineDomain}";
 }
