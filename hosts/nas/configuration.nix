@@ -19,7 +19,7 @@ in
     ./hardware-configuration.nix
     ./monitoring.nix
     ./homelab.nix
-    ./nixhome.nix
+    ./dashboard.nix
     ./authelia.nix
     ./backup.nix
     ./paperless.nix
