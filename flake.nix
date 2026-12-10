@@ -31,10 +31,6 @@
       url = "github:eblechschmidt/nixhome";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    alertmanager-ntfy = {
-      url = "github:alexbakker/alertmanager-ntfy";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     disko = {
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -125,7 +121,6 @@
       treefmt-nix,
       neovim-config,
       nixhome,
-      alertmanager-ntfy,
       disko,
       lanzaboote,
       alias-watch,
@@ -191,16 +186,6 @@
             nix-secrets.nixosModules.nas
             alias-watch.nixosModules.default
             nixhome.nixosModules.nixhome
-            # Inline the upstream module instead of alertmanager-ntfy.nixosModules.${system}.default,
-            # which uses the deprecated `pkgs.system` (renamed to stdenv.hostPlatform.system).
-            ({ ... }: {
-              imports = [ "${alertmanager-ntfy}/module.nix" ];
-              nixpkgs.overlays = [
-                (_self: _super: {
-                  alertmanager-ntfy = alertmanager-ntfy.packages.${system}.alertmanager-ntfy;
-                })
-              ];
-            })
           ];
           specialArgs = {
             secrets = import nix-secrets;

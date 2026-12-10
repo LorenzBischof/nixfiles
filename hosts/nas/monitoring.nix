@@ -393,7 +393,7 @@ in
               "name" = "ntfy";
               "webhook_configs" = [
                 {
-                  "url" = "http://${config.services.alertmanager-ntfy.settings.http.addr}/hook";
+                  "url" = "http://${config.services.prometheus.alertmanager-ntfy.settings.http.addr}/hook";
                   "send_resolved" = true;
                 }
               ];
@@ -402,7 +402,7 @@ in
               "name" = "watchdog";
               "webhook_configs" = [
                 {
-                  "url" = "http://${config.services.alertmanager-ntfy.settings.http.addr}/hook";
+                  "url" = "http://${config.services.prometheus.alertmanager-ntfy.settings.http.addr}/hook";
                   "send_resolved" = false;
                 }
                 {
@@ -456,7 +456,7 @@ in
       };
     };
 
-    alertmanager-ntfy = {
+    prometheus.alertmanager-ntfy = {
       enable = true;
       settings = {
         http = {
