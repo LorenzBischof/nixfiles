@@ -10,7 +10,6 @@
   imports = [
     ./hardware-configuration.nix
     ./disk-config.nix
-    #./n8n.nix
     ./cooklang.nix
     ./galaxus.nix
     ./mcp.nix
