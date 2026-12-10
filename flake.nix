@@ -62,6 +62,9 @@
     # broke the build when nixpkgs moved to llama.cpp 0.7.0 and dropped a test
     # patch the older pinned source still needed. The second nixpkgs only
     # costs closure/eval size; CI pushes it to our cache like everything else.
+    # TODO: nixpkgs has no XRT, xdna plugin or FastFlowLM yet; still open as
+    # of 2026-12: NixOS/nixpkgs#494907 (xrt, fastflowlm), #513841 (fastflowlm)
+    # and #578489 (nixos/amd-npu). Drop this input once those land.
     nix-amd-ai.url = "github:noamsto/nix-amd-ai";
     nixos-agent-test-vm.url = "github:lorenzbischof/nixos-agent-test-vm";
     # Galaxus/Digitec product search, for the MCP server on vps. Our own fork, with
