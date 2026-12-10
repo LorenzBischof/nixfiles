@@ -142,7 +142,9 @@ LONE_WORDS = {"yes", "no", "okay", "ok", "continue"}
 SEND = re.compile(r"(?:^|(?<=[.!?,;]))\s*send it[.!]?\s*$", re.IGNORECASE)
 # Said alone in a coordinator thread: sends nothing, and the next message
 # starts a fresh session, as T3's /clear (which its API never sees) does.
-CLEAR = re.compile(r"^\s*(?:/clear|slash clear|clear (?:the )?context)[.!]?\s*$", re.IGNORECASE)
+CLEAR = re.compile(
+    r"^\s*(?:/clear|slash clear|clear (?:the )?context)[.!]?\s*$", re.IGNORECASE
+)
 # Parakeet's confidence in each word (its least sure token) tells what it
 # heard from what it guessed. A guess is fluent but sure of nothing ("Fine to
 # the lamp it." at 0.92 to 0.97), or has one unsure word a mean would hide.
@@ -214,21 +216,26 @@ HELD_MAX = 40  # seconds a cut-off reading waits to be resumed before it is drop
 # Said alone in a coordinator thread, these act on the reading rather than
 # being sent: stop it, read the last reply again, or read slower or faster.
 STOP_READING = re.compile(
-    r"^\s*(?:stop|quiet|be quiet|shush|stop (?:talking|reading))[.!]?\s*$", re.IGNORECASE
+    r"^\s*(?:stop|quiet|be quiet|shush|stop (?:talking|reading))[.!]?\s*$",
+    re.IGNORECASE,
 )
 REPEAT = re.compile(
     r"^\s*(?:repeat(?: that| it)?|say (?:that|it) again|come again|what did you say)[.!?]?\s*$",
     re.IGNORECASE,
 )
 SLOWER = re.compile(
-    r"^\s*(?:slower|slow down|(?:speak|talk|read) (?:more )?slow(?:er|ly))[.!]?\s*$", re.IGNORECASE
+    r"^\s*(?:slower|slow down|(?:speak|talk|read) (?:more )?slow(?:er|ly))[.!]?\s*$",
+    re.IGNORECASE,
 )
-FASTER = re.compile(r"^\s*(?:faster|speed up|(?:speak|talk|read) faster)[.!]?\s*$", re.IGNORECASE)
+FASTER = re.compile(
+    r"^\s*(?:faster|speed up|(?:speak|talk|read) faster)[.!]?\s*$", re.IGNORECASE
+)
 PLAYBACK = (STOP_READING, REPEAT, SLOWER, FASTER)
 PACE_STEP = 1.15  # how much one "slower" or "faster" changes the pace...
 PACE_RANGE = (0.6, 1.8)  # ...within this
 PACE_FILE = (
-    Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "auto-dictate/pace"
+    Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    / "auto-dictate/pace"
 )
 # Silence played first to a Bluetooth sink, which wakes from suspend only
 # once audio comes and so lost a reply's first words (2026-12-10).
@@ -257,7 +264,9 @@ p.add_argument("--profile", help="directory of the user's segments, for their vo
 p.add_argument("--coordinator-project", help="T3 project whose threads are talked to")
 p.add_argument("--tts", help="directory of the Kokoro model that reads replies")
 p.add_argument("--t3-token", help="file t3-voice-login saved the T3 login in")
-p.add_argument("--coordinator-thread", help="with --file: T3 thread to send each segment to")
+p.add_argument(
+    "--coordinator-thread", help="with --file: T3 thread to send each segment to"
+)
 p.add_argument("--settings", help="JSON file of the bar's switches")
 args = p.parse_args()
 if args.keypresses:
@@ -357,10 +366,13 @@ def set_speaking(on):
 def on_mains():
     """Whether a mains supply is online; a machine without one counts as yes."""
     supplies = [
-        s for s in Path("/sys/class/power_supply").glob("*")
+        s
+        for s in Path("/sys/class/power_supply").glob("*")
         if (s / "type").read_text().strip() == "Mains"
     ]
-    return not supplies or any((s / "online").read_text().strip() == "1" for s in supplies)
+    return not supplies or any(
+        (s / "online").read_text().strip() == "1" for s in supplies
+    )
 
 
 def systemd_unit(pid):
@@ -373,7 +385,9 @@ def systemd_unit(pid):
 def pw_dump():
     """PipeWire's objects, or none if it can't be asked."""
     try:
-        out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(
+            ["pw-dump"], capture_output=True, text=True, timeout=5
+        ).stdout
         return json.loads(out)
     except (ValueError, subprocess.SubprocessError):
         return []
@@ -409,12 +423,17 @@ def microphone():
     info = {o["id"]: o.get("info") or {} for o in pw_dump()}
     props = {i: o.get("props") or {} for i, o in info.items()}
     # Links: each node to the node feeding it.
-    feeds = {i["input-node-id"]: i.get("output-node-id") for i in info.values() if "input-node-id" in i}
+    feeds = {
+        i["input-node-id"]: i.get("output-node-id")
+        for i in info.values()
+        if "input-node-id" in i
+    }
     # Filters: the capture half of each, by link group.
     groups = {
         p["node.link-group"]: i
         for i, p in props.items()
-        if "node.link-group" in p and str(p.get("media.class")).startswith("Stream/Input")
+        if "node.link-group" in p
+        and str(p.get("media.class")).startswith("Stream/Input")
     }
     node = next((i for i, p in props.items() if p.get("node.name") == NODE_NAME), None)
     source = None
@@ -432,7 +451,9 @@ def microphone():
     volume = ((info[source].get("params") or {}).get("Props") or [{}])[0]
     level = max(volume.get("channelVolumes") or [1.0])  # linear amplitude
     return {
-        "microphone": f"{p.get('node.description')} ({port})" if port else p.get("node.description"),
+        "microphone": f"{p.get('node.description')} ({port})"
+        if port
+        else p.get("node.description"),
         "gain_db": round(20 * math.log10(level), 1) if level > 0 else None,
     }
 
@@ -608,11 +629,15 @@ def keep_segment(audio, note):
             w.setsampwidth(2)
             w.setframerate(RATE)
             w.writeframes(audio.astype(np.int16).tobytes())
-        note = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now))} | note
+        note = {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now))
+        } | note
         if description := settings["segmentDescription"].strip():
             note["description"] = description
         note |= microphone()
-        (directory / f"{stem}.json").write_text(json.dumps(note, ensure_ascii=False) + "\n")
+        (directory / f"{stem}.json").write_text(
+            json.dumps(note, ensure_ascii=False) + "\n"
+        )
     except Exception as e:  # in judge()'s finally: must not lose the segment
         log(f"  segment not kept: {e}")
 
@@ -731,13 +756,18 @@ class T3:
             for attempt in (1, 2):
                 try:
                     if self.session is None:
-                        self.rpc("initialize", {
-                            "protocolVersion": "2025-06-18",
-                            "capabilities": {},
-                            "clientInfo": {"name": "auto-dictate", "version": "1"},
-                        })
+                        self.rpc(
+                            "initialize",
+                            {
+                                "protocolVersion": "2025-06-18",
+                                "capabilities": {},
+                                "clientInfo": {"name": "auto-dictate", "version": "1"},
+                            },
+                        )
                         self.rpc("notifications/initialized", notification=True)
-                    result = self.rpc("tools/call", {"name": tool, "arguments": arguments})
+                    result = self.rpc(
+                        "tools/call", {"name": tool, "arguments": arguments}
+                    )
                     break
                 except T3Error:
                     if self.session is not None or attempt == 2:
@@ -791,7 +821,9 @@ def lead_seconds():
     try:
         out = subprocess.run(
             ["pw-metadata", "0", "default.audio.sink"],
-            capture_output=True, text=True, timeout=1,
+            capture_output=True,
+            text=True,
+            timeout=1,
         ).stdout
     except (OSError, subprocess.TimeoutExpired):
         return 0
@@ -836,7 +868,9 @@ class Speaker:
         # 8 threads is only 0.1 s faster on a short sentence; 6 leaves the
         # capture loop room to hear a barge-in while a reply is made.
         config = sherpa_onnx.OfflineTtsConfig(
-            model=sherpa_onnx.OfflineTtsModelConfig(kokoro=kokoro, num_threads=6, provider="cpu")
+            model=sherpa_onnx.OfflineTtsModelConfig(
+                kokoro=kokoro, num_threads=6, provider="cpu"
+            )
         )
         self.tts = sherpa_onnx.OfflineTts(config)
 
@@ -857,7 +891,9 @@ class Speaker:
                     # silent until it is made: a long one goes a clause at
                     # a time, the rest being made while the first plays.
                     long = len(sentence.split()) >= FIRST_SPLIT_WORDS
-                    for part in CLAUSE.split(sentence.strip()) if long else [sentence.strip()]:
+                    for part in (
+                        CLAUSE.split(sentence.strip()) if long else [sentence.strip()]
+                    ):
                         self.queue.put((generation, part))
                 else:
                     self.queue.put((generation, sentence.strip()))
@@ -1025,9 +1061,16 @@ class Speaker:
         for playback; when it does, it waits outside the lock."""
         player = subprocess.Popen(
             [
-                "pw-play", "--raw", "--rate", str(rate), "--channels", "1",
-                "--format", "s16",
-                "--properties", f"{{ node.name = {name} media.role = Communication }}",
+                "pw-play",
+                "--raw",
+                "--rate",
+                str(rate),
+                "--channels",
+                "1",
+                "--format",
+                "s16",
+                "--properties",
+                f"{{ node.name = {name} media.role = Communication }}",
                 "-",
             ],
             stdin=subprocess.PIPE,
@@ -1176,12 +1219,16 @@ class Voice:
         rate = 16000
         t = np.arange(int(rate * WORKING_SWELL)) / rate
         swell = 0.65 + 0.35 * np.sin(2 * np.pi * t / WORKING_SWELL)
-        wave_ = np.sin(2 * np.pi * WORKING_HZ * t) + 0.3 * np.sin(4 * np.pi * WORKING_HZ * t)
+        wave_ = np.sin(2 * np.pi * WORKING_HZ * t) + 0.3 * np.sin(
+            4 * np.pi * WORKING_HZ * t
+        )
         loop = wave_ / 1.3 * swell * WORKING_LEVEL
         step = rate // 10
         pieces = [loop[i : i + step] for i in range(0, len(loop), step)]
         delay = np.zeros(int(rate * WORKING_DELAY))
-        fade_in = np.minimum(1, np.arange(int(rate * WORKING_FADE)) / (rate * WORKING_FADE))
+        fade_in = np.minimum(
+            1, np.arange(int(rate * WORKING_FADE)) / (rate * WORKING_FADE)
+        )
         fade_out = np.linspace(1, 0, step)
 
         def pcm(samples):
@@ -1214,7 +1261,9 @@ class Voice:
                 piece = pieces[i]
                 if faded < len(fade_in):
                     ramp = fade_in[faded : faded + len(piece)]
-                    piece = piece * np.pad(ramp, (0, len(piece) - len(ramp)), constant_values=1)
+                    piece = piece * np.pad(
+                        ramp, (0, len(piece) - len(ramp)), constant_values=1
+                    )
                     faded += len(piece)
                 player.stdin.write(pcm(piece))
                 player.stdin.flush()
@@ -1291,7 +1340,9 @@ class Voice:
         self.fresh.add(title)
         self.speaker.cue(CLEAR_NOTES)
         log(f"  voice: next message to {title!r} starts fresh")
-        notify_segment("Voice mode", "Context cleared: the next message starts a fresh session")
+        notify_segment(
+            "Voice mode", "Context cleared: the next message starts a fresh session"
+        )
 
     def send(self, text, title=None, thread=None, start=None, end=None):
         """Send through T3's API, to the thread given or the voice project
@@ -1311,7 +1362,12 @@ class Voice:
                 raise T3Error(f"no coordinator thread called {title!r}")
             last = self.t3.call(
                 "t3_thread_read",
-                {"threadId": thread, "view": "activity", "limit": 1, "maxCharsPerItem": 1},
+                {
+                    "threadId": thread,
+                    "view": "activity",
+                    "limit": 1,
+                    "maxCharsPerItem": 1,
+                },
             )["items"]
             message = {"threadId": thread, "message": text, "mode": "auto"}
             if title in self.fresh:
@@ -1324,7 +1380,9 @@ class Voice:
                 and self.running
             ):
                 message["mode"] = "restart"
-                log(f"  voice: restart, after {(start - self.last[1]) * FRAME / RATE:.1f}s")
+                log(
+                    f"  voice: restart, after {(start - self.last[1]) * FRAME / RATE:.1f}s"
+                )
             try:
                 self.t3.call("t3_thread_send", message)
             except T3Error as e:
@@ -1358,20 +1416,33 @@ class Voice:
         """The coordinator thread with this title, the one updated last if
         several have it."""
         projects = self.t3.call("t3_project_list", {"limit": 200})["projects"]
-        ids = [p["id"] for p in projects if p["title"] == self.project and not p.get("deletedAt")]
+        ids = [
+            p["id"]
+            for p in projects
+            if p["title"] == self.project and not p.get("deletedAt")
+        ]
         if not ids:
             raise T3Error(f"no T3 project called {self.project}")
         threads = []
         for project in ids:
-            threads += self.t3.call("t3_thread_list", {"projectId": project, "limit": 50})["threads"]
-        named = sorted((t for t in threads if t["title"] == title), key=lambda t: t["updatedAt"])
+            threads += self.t3.call(
+                "t3_thread_list", {"projectId": project, "limit": 50}
+            )["threads"]
+        named = sorted(
+            (t for t in threads if t["title"] == title), key=lambda t: t["updatedAt"]
+        )
         return named[-1]["threadId"] if named else None
 
     def read(self):
         """Read the followed thread's new assistant text aloud as it comes."""
         while True:
             with self.lock:
-                thread, after, sent, aloud = self.thread, self.after, self.sent, self.aloud
+                thread, after, sent, aloud = (
+                    self.thread,
+                    self.after,
+                    self.sent,
+                    self.aloud,
+                )
             if thread is None:
                 time.sleep(POLL_RUNNING)
                 continue
@@ -1385,8 +1456,11 @@ class Voice:
                     result = self.t3.call(
                         "t3_thread_read",
                         {
-                            "threadId": thread, "view": "messages", "afterPosition": page_after,
-                            "limit": 50, "maxCharsPerItem": 20000,
+                            "threadId": thread,
+                            "view": "messages",
+                            "afterPosition": page_after,
+                            "limit": 50,
+                            "maxCharsPerItem": 20000,
                         },
                     )
                     items += result["items"]
@@ -1420,7 +1494,11 @@ class Voice:
             with self.lock:
                 if self.thread == thread and self.sent == sent and done != after:
                     self.after, self.aloud = done, done_aloud
-            time.sleep(POLL_RUNNING if working or info.get("pendingBackgroundTasks") else POLL_IDLE)
+            time.sleep(
+                POLL_RUNNING
+                if working or info.get("pendingBackgroundTasks")
+                else POLL_IDLE
+            )
 
     def speak(self, thread, sent, item, finished):
         """Queue the item's text not yet queued: while it streams, up to its
@@ -1492,9 +1570,9 @@ class Utterance:
         if focused:
             # Where the text went, for the log; not the title, which can
             # hold what was typed.
-            app = focused.get("app_id") or (
-                focused.get("window_properties") or {}
-            ).get("class")
+            app = focused.get("app_id") or (focused.get("window_properties") or {}).get(
+                "class"
+            )
             log(f"  window: {app}")
         # Auto-send off in the bar: a coordinator thread is dictated into like
         # any other window, and only while it is focused.
@@ -1572,7 +1650,9 @@ class Utterance:
             message += "\n\n" + heard
         message += "\n\n" + SPOKEN
         log(f"  voice: send {message!r}")
-        voice.send(message, title, args.coordinator_thread if args.file else None, start, end)
+        voice.send(
+            message, title, args.coordinator_thread if args.file else None, start, end
+        )
 
     def drop_final(self, n):
         """Leave the first n words as typed for good, and their audio out of
@@ -1676,7 +1756,11 @@ def judge(audio, ended, transcribe, listener, identifier, vocabulary, report):
         other.append(f"echo C50 {c50:.0f}")
     if other:  # another voice: ends the utterance, as a drop does
         return verdict("skipped", ", ".join(other), (None, words, False))
-    if SEND.match(text) or CLEAR.match(text) or (voice and any(c.match(text) for c in PLAYBACK)):
+    if (
+        SEND.match(text)
+        or CLEAR.match(text)
+        or (voice and any(c.match(text) for c in PLAYBACK))
+    ):
         return verdict("typed", "command", (text, words, False))
     if unsure:
         return verdict("skipped", "confidence " + ", ".join(unsure), ("", words, False))
@@ -1750,7 +1834,11 @@ def worker():
             # tell why.
             if verdict != "typed":
                 notify_segment(f"{verdict.capitalize()}: {why}", text)
-            if verdict == "skipped" and voice and not why.startswith(("voice profile", "echo")):
+            if (
+                verdict == "skipped"
+                and voice
+                and not why.startswith(("voice profile", "echo"))
+            ):
                 if (args.file and args.coordinator_thread) or (
                     settings["autoSend"] and voice.target(sway_nodes()) is not None
                 ):
@@ -1758,7 +1846,9 @@ def worker():
 
         try:
             try:
-                text, words, hold = judge(audio, ended, transcribe, listener, identifier, vocabulary, report)
+                text, words, hold = judge(
+                    audio, ended, transcribe, listener, identifier, vocabulary, report
+                )
             finally:
                 keep_segment(audio, note)
             if pauses:
@@ -1774,7 +1864,13 @@ def worker():
                 elif hold:  # a lone word is not a message yet
                     voice.speaker.resume()
             if hold:
-                lone = (audio, start, end, keypresses() if args.keypresses else None, overheard)
+                lone = (
+                    audio,
+                    start,
+                    end,
+                    keypresses() if args.keypresses else None,
+                    overheard,
+                )
             elif text is None:
                 utterance = Utterance()
             elif text:

@@ -8,7 +8,10 @@
 }:
 
 writers.writePython3Bin "dictation-replacements" {
-  flakeIgnore = [ "E501" ];
+  flakeIgnore = [
+    "E501"
+    "W503" # black breaks before binary operators
+  ];
   makeWrapperArgs = lib.optionals (replacements != null) [
     "--add-flags"
     "--replacements=${replacements}"
