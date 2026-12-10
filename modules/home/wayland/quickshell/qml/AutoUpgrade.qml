@@ -9,11 +9,18 @@ import Quickshell.Io
 // status.
 //
 // A left click opens a dropdown (AutoUpgradeMenu.qml) with the deployed
-// commit, its generation and the last check, and a row to upgrade now.
+// commit, its generation and the last check, a switch for the timer, and a
+// row to upgrade now.
 BarModule {
     id: root
 
-    property var unit: null
+    readonly property var unit: serviceWatch.current
+    // The timer that runs it. Stopped from the dropdown, auto-upgrade is off
+    // until the next switch or boot starts it again; an upgrade by hand still
+    // runs. Not yet reported counts as on, so the bar never claims off
+    // without having seen it.
+    readonly property var timer: timerWatch.current
+    readonly property bool scheduled: root.timer === null || root.timer.active === "active"
 
     readonly property bool running: root.unit?.active === "activating"
     // Past the check: a real upgrade, not the quick look every few minutes.
@@ -36,9 +43,9 @@ BarModule {
             return "󰅢";
         if (root.failed)
             return "󰧠";
-        // Not upgrading on its own: off, paused, or deployed from a commit
-        // main doesn't have. The colour and tooltip tell them apart.
-        if (root.unit.load !== "loaded" || [2, 3, 5].includes(root.condition))
+        // Not upgrading on its own: timer stopped, unit not loaded, paused, or
+        // deployed from a commit main doesn't have. The colour and tooltip tell them apart.
+        if (root.unit.load !== "loaded" || !root.scheduled || [2, 3, 5].includes(root.condition))
             return "󰅣";
         return "󰅠";
     }
@@ -49,9 +56,9 @@ BarModule {
             return Config.ok;
         if (root.failed)
             return Config.alert;
-        // Paused is a choice someone made; an unmerged or unpushed commit is
-        // something to act on.
-        if (root.condition === 5)
+        // Switched off or paused is a choice someone made; an unmerged or
+        // unpushed commit is something to act on.
+        if (!root.scheduled || root.condition === 5)
             return Config.accent;
         if ([2, 3].includes(root.condition))
             return Config.warning;
@@ -66,6 +73,8 @@ BarModule {
             return root.condition === null ? "Checking for an upgrade" : "Upgrading";
         if (root.failed)
             return "Last auto-upgrade failed: journalctl -u nixos-upgrade";
+        if (!root.scheduled)
+            return "Auto-upgrade switched off until the next switch or reboot";
         switch (root.condition) {
         case 2:
             return "Deployed commit is ahead of main. Merge the PR to resume.";
@@ -90,6 +99,8 @@ BarModule {
             return root.upgrading ? "Upgrading" : "Checking";
         if (root.failed)
             return "Last upgrade failed";
+        if (!root.scheduled)
+            return "Switched off";
         switch (root.condition) {
         case 2:
             return "Ahead of main";
@@ -114,9 +125,14 @@ BarModule {
             summary: root.summary
             running: root.running
             canStart: root.unit?.load === "loaded"
+            scheduled: root.scheduled
+            canSchedule: root.timer?.load === "loaded" && !schedule.running
             info: root.info
 
             onUpgradeNow: start.running = true
+            // The verb is fixed at the click, not by a binding a queued
+            // start would read later.
+            onToggleSchedule: schedule.exec([Config.systemctl, root.scheduled ? "stop" : "start", "--no-ask-password", "nixos-upgrade.timer"])
             onOpenCommit: url => {
                 Qt.openUrlExternally(url);
                 root.closeDropdown();
@@ -164,6 +180,10 @@ BarModule {
         command: [Config.systemctl, "start", "--no-block", "--no-ask-password", "nixos-upgrade.service"]
     }
 
+    Process {
+        id: schedule
+    }
+
     // Breathes while an upgrade is going, as AutoDictate does while it
     // records, and eases back to full when it ends.
     SequentialAnimation on opacity {
@@ -195,31 +215,19 @@ BarModule {
         easing.type: Easing.OutSine
     }
 
-    Process {
-        id: watch
+    UnitWatch {
+        id: serviceWatch
 
-        running: Config.autoUpgrade
-        command: [Config.unitWatch, "system", "nixos-upgrade.service"]
-
-        stdout: SplitParser {
-            onRead: line => {
-                try {
-                    root.unit = JSON.parse(line);
-                } catch (e) {
-                    root.unit = null;
-                }
-            }
-        }
-
-        // The subscription is the only thing keeping this current; a restart
-        // greets with the state again.
-        onExited: watchRestart.restart()
+        bus: "system"
+        unit: "nixos-upgrade.service"
+        watching: Config.autoUpgrade
     }
 
-    Timer {
-        id: watchRestart
+    UnitWatch {
+        id: timerWatch
 
-        interval: 5000
-        onTriggered: watch.running = true
+        bus: "system"
+        unit: "nixos-upgrade.timer"
+        watching: Config.autoUpgrade
     }
 }

@@ -8,6 +8,7 @@ usage: unit-watch session|system UNIT
 "load", "active" and "result" are the unit's LoadState, ActiveState and
 Result, "status" what it last sent as STATUS=, and "condition" the exit status
 of its last finished ExecCondition (null if it has none or none has finished).
+A unit that is no service (a timer) reports only "load" and "active".
 The manager only emits PropertiesChanged while some client on the bus has
 called Subscribe, so this calls it itself rather than trusting that one does.
 """
@@ -63,7 +64,7 @@ with conn.filter(changes) as queue:
             "active": get("Unit", "ActiveState"),
         }
         # A unit that isn't loaded has no Service interface to read.
-        if state["load"] == "loaded":
+        if state["load"] == "loaded" and unit.endswith(".service"):
             state |= {
                 "result": get("Service", "Result"),
                 "status": get("Service", "StatusText"),

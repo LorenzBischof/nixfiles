@@ -14,16 +14,21 @@
     flake = "github:LorenzBischof/nixfiles";
   };
 
-  # The bar's upgrade dropdown starts the unit from the session, where no
-  # polkit agent runs to ask for a password. Only start, only this unit, and
-  # only from the seat's active session: the unit builds main of the
-  # configured flake and takes nothing from the caller, so this is no more
-  # than the timer already does.
+  # The bar's upgrade dropdown starts the unit, and stops and starts its
+  # timer, from the session, where no polkit agent runs to ask for a password.
+  # Only those, and only from the seat's active session -- which in practice
+  # means any of the user's processes while they are logged in, agents
+  # included. The unit builds main of the configured flake and takes nothing
+  # from the caller, so starting it is no more than the timer already does;
+  # stopping the timer holds upgrades off, visibly in the bar, until the next
+  # switch or boot starts it again.
   security.polkit.extraConfig = lib.mkIf config.my.system.autoUpgrade.enabled ''
     polkit.addRule(function(action, subject) {
+      var unit = action.lookup("unit");
+      var verb = action.lookup("verb");
       if (action.id == "org.freedesktop.systemd1.manage-units"
-          && action.lookup("unit") == "nixos-upgrade.service"
-          && action.lookup("verb") == "start"
+          && ((unit == "nixos-upgrade.service" && verb == "start")
+            || (unit == "nixos-upgrade.timer" && (verb == "start" || verb == "stop")))
           && subject.user == "lbischof"
           && subject.local && subject.active) {
         return polkit.Result.YES;
