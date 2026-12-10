@@ -40,6 +40,9 @@ let
     [ "$2" = get ] || exit 0
     printf 'username=x-access-token\npassword=%s\n' "$(< "$1")"
   '';
+  # `glab auth login` makes itself git's helper for gitlab.com with `git config
+  # --global`, which fails on this read-only file. Finding a glab helper
+  # already set there, it skips that step.
   gitConfig = pkgs.writeText "agent-gitconfig" ''
     [credential "https://github.com"]
       helper =
@@ -47,6 +50,9 @@ let
     [credential "https://github.com/lorenzbischof-agents"]
       helper =
       helper = ${credentialHelper} ${orgToken}
+    [credential "https://gitlab.com"]
+      helper =
+      helper = !${lib.getExe pkgs.glab} auth git-credential
   '';
 
   # gh only reads GH_TOKEN, so pick it per call by the same rule: the org
