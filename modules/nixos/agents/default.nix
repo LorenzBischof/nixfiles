@@ -91,6 +91,8 @@ in
       wrappers.codex
       # Antigravity's agent CLI (`agy`), for T3 Code to offer as a provider.
       pkgs.antigravity-cli
+      # GitLab's CLI, the counterpart to gh for repos hosted on GitLab.
+      pkgs.glab
       # Agents reach for python3 for one-off scripting; without it they fall
       # back to awk and sed, which is where the fiddly mistakes come from.
       pkgs.python3
