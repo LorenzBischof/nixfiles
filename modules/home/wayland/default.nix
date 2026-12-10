@@ -103,6 +103,9 @@ in
   };
   # Read by libadwaita apps and, through the settings portal, by browsers
   dconf.settings."org/gnome/desktop/interface".color-scheme = "prefer-dark";
+  # Sway closes windows by key; drop the title-bar buttons that GTK and
+  # Electron apps draw themselves.
+  dconf.settings."org/gnome/desktop/wm/preferences".button-layout = ":";
 
   qt = {
     enable = true;
