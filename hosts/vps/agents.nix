@@ -332,6 +332,14 @@ in
     # in ~agent/basic-memory and only the agents here use it. A shared server
     # was tried and reverted (2026-11-13) for its unauthenticated REST API.
     basicMemory.enable = true;
+    # On trial as Basic Memory's successor: see hindsight.nix. Through its
+    # tailnet name like every other machine's agents, so the trial covers the
+    # path they take.
+    hindsight = {
+      enable = true;
+      url = "https://hindsight.${config.my.homelab.domain}:8443";
+      tokenFile = config.age.secrets.hindsight-token.path;
+    };
     mcpServers = {
       cooklang = {
         type = "http";

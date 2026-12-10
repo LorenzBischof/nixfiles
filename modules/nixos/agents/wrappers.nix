@@ -35,6 +35,8 @@
   codexConfig,
   # File under $CODEX_HOME -> top-level keys owned in it.
   codexOwnedSettings,
+  # Variable -> file whose content it is set to at launch, if readable.
+  envFromFiles,
 }:
 let
   name = "nixos";
@@ -165,6 +167,14 @@ let
 
   pathPrefix = ''
     export PATH=${lib.makeBinPath (skillPackages ++ hcSkillPackages)}:"$PATH"
+    ${lib.concatStrings (
+      lib.mapAttrsToList (var: file: ''
+        if [ -r ${lib.escapeShellArg file} ]; then
+          ${var}=$(< ${lib.escapeShellArg file})
+          export ${var}
+        fi
+      '') envFromFiles
+    )}
   '';
 
   # Each owned key replaces the user's whole key of that name, and the rest of
@@ -192,6 +202,9 @@ in
 {
   claude = writeShellApplication {
     name = "claude";
+    # The MCP config carries ${VAR} references for Claude to expand, not the
+    # shell.
+    excludeShellChecks = [ "SC2016" ];
     runtimeInputs = [
       coreutils
       util-linux

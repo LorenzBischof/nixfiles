@@ -13,6 +13,7 @@
     #./n8n.nix
     ./cooklang.nix
     ./galaxus.nix
+    ./hindsight.nix
     ./mcp.nix
     ./agents.nix
     ./jane.nix

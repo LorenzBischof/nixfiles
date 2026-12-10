@@ -23,21 +23,38 @@ let
       llmAgents.herdr-core
       (pkgs.callPackage ../../../packages/playwright-cli-skill { inherit (cfg) browser browserEnv; })
     ];
-    inherit (cfg) mcpServers plugins;
+    inherit (cfg) plugins envFromFiles;
+    # Claude takes the servers as they are; `codex` holds Codex's own keys.
+    mcpServers = lib.mapAttrs (_: server: removeAttrs server [ "codex" ]) cfg.mcpServers;
     claudeSettings = cfg.claude.settings;
     codexConfig = cfg.codex.config;
     codexOwnedSettings = cfg.codex.ownedSettings;
   };
 in
 {
-  imports = [ ./basic-memory ];
+  imports = [
+    ./basic-memory
+    ./hindsight
+  ];
 
   options.my.programs.agents = {
     enable = lib.mkEnableOption "Claude Code and Codex with a shared skill and plugin set";
     mcpServers = lib.mkOption {
       type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
       default = { };
-      description = "MCP servers in Claude's .mcp.json shape; translated for Codex.";
+      description = ''
+        MCP servers in Claude's .mcp.json shape; translated for Codex, with a
+        server's `codex` attrs set merged in for keys only Codex knows.
+      '';
+    };
+    envFromFiles = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = ''
+        Environment variables both wrappers export from a file's content at
+        each launch, for credentials their hooks and MCP servers read. A file
+        the user cannot read leaves its variable unset.
+      '';
     };
     browser = lib.mkOption {
       type = lib.types.package;
@@ -101,8 +118,18 @@ in
     # now overrides these.
     environment.etc."codex/config.toml" = lib.mkIf (cfg.mcpServers != { }) {
       # Codex has no `type`; it tells the transport from `url` or `command`.
+      # Nor `headers` with ${VAR} expansion: a server that needs one says how
+      # Codex gets the value in its `codex` attrs.
       source = (pkgs.formats.toml { }).generate "codex-config.toml" {
-        mcp_servers = lib.mapAttrs (_: server: removeAttrs server [ "type" ]) cfg.mcpServers;
+        mcp_servers = lib.mapAttrs (
+          _: server:
+          removeAttrs server [
+            "type"
+            "headers"
+            "codex"
+          ]
+          // server.codex or { }
+        ) cfg.mcpServers;
       };
     };
     my.programs.agents = {
