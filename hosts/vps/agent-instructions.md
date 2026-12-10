@@ -55,6 +55,8 @@ Nix flakes only see files git tracks: `git add` new files before `nix build` or 
 
 Keep a branch's history the way it should land on main: one logical change per commit, each with a message that is still true. A fix to a commit that isn't on main yet goes into that commit rather than on top: `git commit --fixup=SHA`, then `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash origin/main`, and push with `--force-with-lease`. A separate change gets a separate commit. Rewrite only branches on the fork, never main.
 
+You open PRs yourself only on public `LorenzBischof` repos (see "Contributing"). Any other PR or MR the user opens from your link: never open one yourself, not even with a push option such as `git push -o merge_request.create`.
+
 ### Unrelated tasks
 
 When the user raises a task unrelated to the one you're on, don't take it up in this chat: start a separate agent on it, tell the user where to find it, and carry on with your own task.
@@ -63,7 +65,7 @@ If the new task touches files you are changing, tell the user instead of startin
 
 ### Repos not on github.com
 
-A repo hosted elsewhere you can only read, so nothing gets pushed. Have your branch reviewed as in "Before pushing for a PR", then give the user the command for their own clone, again after each follow-up: `git fetch agent@vps:~/REPO BRANCH && git switch -C BRANCH FETCH_HEAD`.
+Have your branch reviewed as in "Before pushing for a PR". Push it only when the user tells you to, and again for each follow-up, with `git push origin BRANCH` (`--force-with-lease` after a fixup rebase) and no push options. Then give them the merge-request link the host prints; if it prints none, tell them the branch is pushed. Otherwise give them the command for their own clone, again after each follow-up: `git fetch agent@vps:~/REPO BRANCH && git switch -C BRANCH FETCH_HEAD`.
 
 # GitHub
 
