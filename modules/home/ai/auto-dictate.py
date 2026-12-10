@@ -162,10 +162,13 @@ WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")  # letters, with "don't" as one w
 # English and others' Swiss German in the same room, voice 0.5 passed every
 # real word of the user's and 4% of the others', none of which the text rules
 # typed; short segments have the least margin. C50 put the user at 13 dB and
-# up, others around 5. Re-measure on other days, distances and voices.
+# up, others around 5; on 2026-12-10 the user's own messages also came in at
+# 10 and 11 and were dropped, hence 9, and at voice 0.36 and 0.38, hence 0.35
+# (others' that day: 0.10 and 0.14). Re-measure on other days, distances and
+# voices.
 PROFILE_SECONDS = 3  # the user's segments this long or more make the profile
-MIN_VOICE = 0.5  # cosine to the profile
-MIN_C50 = 12  # dB
+MIN_VOICE = 0.35  # cosine to the profile
+MIN_C50 = 9  # dB
 ECHO_SECONDS = 6  # Brouhaha's training window; shorter audio is tiled up to it
 # Threads for each, run at once while Parakeet transcribes on the GPU: 4 was
 # fastest on battery (2026-12-09), the echo of a 1.3 s segment in 21 ms.
