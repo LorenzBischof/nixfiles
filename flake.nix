@@ -27,10 +27,6 @@
       url = "github:LorenzBischof/neovim-config";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    nixhome = {
-      url = "github:eblechschmidt/nixhome";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     disko = {
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -120,7 +116,6 @@
       nix-secrets,
       treefmt-nix,
       neovim-config,
-      nixhome,
       disko,
       lanzaboote,
       alias-watch,
@@ -185,7 +180,6 @@
             ./hosts/nas/configuration.nix
             nix-secrets.nixosModules.nas
             alias-watch.nixosModules.default
-            nixhome.nixosModules.nixhome
           ];
           specialArgs = {
             secrets = import nix-secrets;
