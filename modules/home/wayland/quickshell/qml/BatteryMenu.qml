@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Quickshell.Bluetooth
 import Quickshell.Services.UPower
 
 // Contents of the battery dropdown: the numbers behind the bar's single glyph,
@@ -46,6 +47,9 @@ Column {
             return "Unknown";
         }
     }
+
+    // Connected bluetooth devices that report a charge, by name.
+    readonly property var bluetoothDevices: Bluetooth.devices.values.filter(dev => dev.connected && dev.batteryAvailable).sort((a, b) => (a.name || a.address).localeCompare(b.name || b.address))
 
     // The profiles power-profiles-daemon offers. Three silhouettes rather than
     // three positions of the same dial, which at this size were telling each
@@ -127,6 +131,32 @@ Column {
         text: "Health"
         detail: `${Math.round(root.device?.healthPercentage ?? 0)}%`
         interactive: false
+    }
+
+    MenuSeparator {
+        width: parent.width
+        visible: root.bluetoothDevices.length > 0
+    }
+
+    MenuHeading {
+        text: "Bluetooth"
+        visible: root.bluetoothDevices.length > 0
+    }
+
+    Repeater {
+        onCountChanged: Qt.callLater(() => root.forceLayout())
+
+        model: root.bluetoothDevices
+
+        MenuRow {
+            required property var modelData
+
+            width: root.width
+            icon: Config.bluetoothIcon(modelData.icon)
+            text: modelData.name || modelData.address
+            detail: `${Math.round(modelData.battery * 100)}%`
+            interactive: false
+        }
     }
 
     MenuSeparator {
