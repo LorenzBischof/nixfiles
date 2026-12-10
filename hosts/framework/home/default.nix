@@ -69,6 +69,7 @@ in
   systemd.user.services.auto-dictate.Service.ExecStartPre =
     "-${lib.getExe' pkgs.pulseaudio "pactl"} set-source-volume alsa_input.pci-0000_c1_00.6.analog-stereo 18104";
   my.programs.coordinator.enable = true;
+  dconf.settings."org/gnome/desktop/interface".toolkit-accessibility = true;
 
   services.kanshi = {
     enable = true;
@@ -176,7 +177,14 @@ in
     })
     github-cli
     (lib.hiPrio gh)
-    keepassxc
+    # Keep KeePassXC off the AT-SPI bus. Qt uses this address in place
+    # of the session's bus. Sway can still focus the window and capture it.
+    (symlinkJoin {
+      inherit (keepassxc) name;
+      paths = [ keepassxc ];
+      nativeBuildInputs = [ makeWrapper ];
+      postBuild = "wrapProgram $out/bin/keepassxc --set AT_SPI_BUS_ADDRESS unix:path=/dev/null";
+    })
     gnumake
     logseq
     pavucontrol
