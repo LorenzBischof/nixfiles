@@ -176,7 +176,6 @@ in
     })
     github-cli
     (lib.hiPrio gh)
-    mullvad-browser
     keepassxc
     gnumake
     logseq
