@@ -32,7 +32,6 @@ in
     ./dawarich.nix
     ./alias-watch.nix
     ./homeassistant
-    ./hedgedoc.nix
     ./outline.nix
     ./umap.nix
     ./gpslogger.nix
