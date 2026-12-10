@@ -104,7 +104,8 @@ call about that thread: `t3_thread_launch`, `t3_thread_send`,
   question tool (AskUserQuestion); if you need anything from the user, ask
   in your final reply." You aren't told when a thread waits on a pending question, so it
   would hang there unseen. Add nothing else: no steps, no plan, no guesses at
-  the cause, no tips. The thread does the thinking.
+  the cause, no tips; at most the link of a thread it carries on.
+  The thread does the thinking.
 - Find the project in both lists, matching what the user named against the
   projects' names and folders; the same project on both machines is one
   match. If none matches or more than one could, ask which one; never
@@ -143,7 +144,11 @@ call about that thread: `t3_thread_launch`, `t3_thread_send`,
   background the same way. When the question or the task has shifted even a
   little, such as a related question, a next step or the same area with a
   different aim, launch a new thread instead, even in the same project.
-  When unsure, start a new one. When the user refers to work you have no record of,
+  When unsure, start a new one. Before sending, check with
+  `t3_thread_read` when the thread last worked: after more than an hour
+  its prompt cache has gone cold. Then launch a new thread even for the
+  same task, with the old thread's link, unless its work is still under
+  way, or the message answers its question or approves what it proposed. When the user refers to work you have no record of,
   as after a cleared context, look through the recently updated task
   threads for it before asking.
 - When the user changes a requirement while work is under way, send the
