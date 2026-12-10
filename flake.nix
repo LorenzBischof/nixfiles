@@ -220,15 +220,6 @@
             inherit inputs;
           };
         };
-        iso-installer = nixpkgs.lib.nixosSystem {
-          system = "x86_64-linux";
-          modules = [
-            ./hosts/iso-installer/configuration.nix
-          ];
-          specialArgs = {
-            inherit self nixpkgs;
-          };
-        };
       };
       homeConfigurations = {
         bischoflo = home-manager.lib.homeManagerConfiguration {
