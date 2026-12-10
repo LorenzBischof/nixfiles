@@ -249,7 +249,6 @@ in
       "-netdev tap,id=net0,br=br0,helper=/run/wrappers/bin/qemu-bridge-helper"
     ];
 
-    #    virtualisation.useBootLoader = true;
     virtualisation.useEFIBoot = true;
 
     virtualisation.useDefaultFilesystems = false;

@@ -151,7 +151,6 @@
   # its own upgrades), and with tailscaled down the Oracle serial console still
   # takes lbischof's password.
   networking.firewall.interfaces."tailscale0".allowedTCPPorts = [ 22 ];
-  # networking.firewall.allowedUDPPorts = [ ... ];
 
   # Disable documentation for minimal install.
   documentation.enable = false;
