@@ -242,9 +242,6 @@ PACE_FILE = (
 BLUETOOTH_LEAD = 0.5
 
 NODE_NAME = "auto-dictate"
-# Services that hold the microphone all the time without anyone talking to
-# them; another recorder means a call, or voxtype's own dictation.
-IGNORED_UNITS = ("numen.service",)
 
 p = argparse.ArgumentParser()
 p.add_argument("vad")
@@ -375,13 +372,6 @@ def on_mains():
     )
 
 
-def systemd_unit(pid):
-    try:
-        return Path(f"/proc/{pid}/cgroup").read_text().strip().rsplit("/", 1)[-1]
-    except (OSError, ValueError):
-        return ""
-
-
 def pw_dump():
     """PipeWire's objects, or none if it can't be asked."""
     try:
@@ -394,14 +384,10 @@ def pw_dump():
 
 
 def other_recorder():
-    """Name of another app recording from a microphone, if one is.
-
-    A stream's own properties often don't say whose it is (numen records
-    through arecord, which shows up as ".aplay-wrapped"), but its client
-    carries the process id, and that process's cgroup names its unit.
-    """
-    props = {o["id"]: (o.get("info") or {}).get("props") or {} for o in pw_dump()}
-    for node in props.values():
+    """Name of another app recording from a microphone, if one is: a call,
+    or voxtype's own dictation."""
+    for o in pw_dump():
+        node = (o.get("info") or {}).get("props") or {}
         if node.get("media.class") != "Stream/Input/Audio":
             continue
         if node.get("node.name") == NODE_NAME:
@@ -409,9 +395,6 @@ def other_recorder():
         # A filter's capture half (echo-cancel, a filter-chain) records only
         # for whoever reads its source, auto-dictate included.
         if node.get("node.link-group"):
-            continue
-        client = props.get(node.get("client.id"), {})
-        if systemd_unit(client.get("application.process.id")) in IGNORED_UNITS:
             continue
         return node.get("application.name") or node.get("node.name") or "another app"
     return None
