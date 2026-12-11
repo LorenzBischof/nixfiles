@@ -162,7 +162,8 @@ CLEAR = re.compile(
 # Commands (SEND, CLEAR, playback) skip both: said alone, Parakeet is less
 # sure of them. Measured on the journal 2026-12-03..08 with little margin
 # either way (the log rounds to two places): re-measure on the journal.
-MIN_TOP = 0.955
+# MIN_TOP was 0.955 until 2026-12-11.
+MIN_TOP = 0.94
 MIN_THIRD = 0.865
 SHORT_WORDS = 3  # up to this many, every word has to be in the word list
 WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")  # letters, with "don't" as one word
