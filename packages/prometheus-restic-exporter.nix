@@ -12,14 +12,14 @@
 # 2.1.0.
 python3.pkgs.buildPythonApplication rec {
   pname = "prometheus-restic-exporter";
-  version = "2.1.2";
+  version = "2.2.1";
   pyproject = true;
 
   src = fetchFromGitHub {
     owner = "ngosang";
     repo = "restic-exporter";
     tag = version;
-    hash = "sha256-n56LjQWZuAYB+jQoJT8KDMxmCxWa3zICYjlPq3PXxgQ=";
+    hash = "sha256-MggDTbAbH99nOKM7YYFV/3f5dT59091gfoy5eO/XNeE=";
   };
 
   build-system = [ python3.pkgs.setuptools ];
