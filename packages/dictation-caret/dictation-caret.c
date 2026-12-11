@@ -27,7 +27,9 @@
 #include "input-method-unstable-v2-client-protocol.h"
 
 #define LOGICAL_W 24
-#define LOGICAL_H 10
+#define TOP_GAP 2 /* clear of the caret's bottom edge / underline */
+#define PILL_H 10
+#define LOGICAL_H (TOP_GAP + PILL_H)
 #define MAX_SCALE 4
 
 struct shm_buf {
@@ -57,8 +59,15 @@ struct app {
 
     bool running;
     int exit_code;
+    bool im_refused;
     bool pending_active;
+    bool pending_activate;
+    bool pending_deactivate;
     bool im_active;
+    bool im_has_preedit;     /* true while this IM holds an active preedit */
+    bool im_has_staged_edit; /* true when commit/preedit/delete is staged */
+    bool im_ack_pending;     /* coalesced empty-commit ack awaiting flush */
+    uint32_t im_serial;      /* count of zwp_input_method_v2.done events */
     bool indicator_on;
     bool visible;
     bool needs_render;
@@ -198,18 +207,18 @@ static void draw_indicator(struct app *app, struct shm_buf *buf, uint64_t elapse
     float dot_y[3];
     float dot_r[3];
     float dot_a[3];
+    const float pill_cx = (float)LOGICAL_W * 0.5f;
+    const float pill_cy = (float)TOP_GAP + (float)PILL_H * 0.5f;
+    const float pill_hy = (float)PILL_H * 0.5f - 0.5f;
+    const float pill_span = (float)LOGICAL_W * 0.5f - 0.5f - pill_hy;
+
     for (int i = 0; i < 3; i++) {
         float sv = sinf(two_pi * t - (float)i * (two_pi / 3.0f));
         float s = 0.5f + 0.5f * sv;
-        dot_y[i] = 5.0f - 1.35f * sv;
+        dot_y[i] = pill_cy - 1.35f * sv;
         dot_r[i] = 1.45f + 0.55f * s;
         dot_a[i] = 0.50f + 0.50f * s;
     }
-
-    const float pill_cx = (float)LOGICAL_W * 0.5f;
-    const float pill_cy = (float)LOGICAL_H * 0.5f;
-    const float pill_hy = (float)LOGICAL_H * 0.5f - 0.5f;
-    const float pill_span = (float)LOGICAL_W * 0.5f - 0.5f - pill_hy;
 
     for (int py = 0; py < h; py++) {
         float ly = ((float)py + 0.5f) * inv_scale;
@@ -328,14 +337,36 @@ static void update_visibility(struct app *app) {
 
 /* --- zwp_input_method_v2 listener --- */
 
+static void flush_im_ack(struct app *app) {
+    if (!app->im_ack_pending) return;
+    app->im_ack_pending = false;
+    if (!app->im || app->im_refused || !app->im_active) return;
+    if (!app->pending_active || app->pending_deactivate) return;
+    if (app->im_has_preedit || app->im_has_staged_edit) return;
+    /* Sway only emits zwp_text_input_v3.done on an IM commit; without an
+     * acknowledgement, Electron/Chromium stops sending caret rectangles across
+     * windows. Only acknowledge an active, idle context with no preedit or
+     * staged edit, coalesced to the newest done serial; real edits stay in
+     * their own transactions. */
+    zwp_input_method_v2_commit(app->im, app->im_serial);
+}
+
 static void im_activate(void *data, struct zwp_input_method_v2 *im) {
     (void)im;
-    ((struct app *)data)->pending_active = true;
+    struct app *app = data;
+    app->pending_active = true;
+    app->pending_activate = true;
+    app->pending_deactivate = false;
+    app->im_ack_pending = false;
 }
 
 static void im_deactivate(void *data, struct zwp_input_method_v2 *im) {
     (void)im;
-    ((struct app *)data)->pending_active = false;
+    struct app *app = data;
+    app->pending_active = false;
+    app->pending_activate = false;
+    app->pending_deactivate = true;
+    app->im_ack_pending = false;
 }
 
 static void im_surrounding_text(void *data, struct zwp_input_method_v2 *im,
@@ -355,7 +386,23 @@ static void im_content_type(void *data, struct zwp_input_method_v2 *im,
 static void im_done(void *data, struct zwp_input_method_v2 *im) {
     (void)im;
     struct app *app = data;
+    app->im_serial++;
+    bool activated = app->pending_activate;
+    app->pending_activate = false;
+    app->pending_deactivate = false;
     app->im_active = app->pending_active;
+
+    if (!app->im_active) {
+        app->im_has_preedit = false;
+        app->im_has_staged_edit = false;
+        app->im_ack_pending = false;
+    } else {
+        if (activated) {
+            app->im_has_preedit = false;
+            app->im_has_staged_edit = false;
+        }
+        app->im_ack_pending = !app->im_has_preedit && !app->im_has_staged_edit;
+    }
     update_visibility(app);
 }
 
@@ -363,6 +410,10 @@ static void im_unavailable(void *data, struct zwp_input_method_v2 *im) {
     (void)im;
     struct app *app = data;
     fprintf(stderr, "dictation-caret: input method unavailable (another IME is active or seat lost)\n");
+    app->im_refused = true;
+    app->im_active = false;
+    app->pending_active = false;
+    app->im_ack_pending = false;
     app->exit_code = 1;
     app->running = false;
 }
@@ -536,21 +587,31 @@ int main(int argc, char **argv) {
     app.im = zwp_input_method_manager_v2_get_input_method(app.im_manager, app.seat);
     zwp_input_method_v2_add_listener(app.im, &im_listener, &app);
 
-    app.surface = wl_compositor_create_surface(app.compositor);
-    wl_surface_add_listener(app.surface, &surface_listener, &app);
-
-    /* Click-through: empty input region so pointer events reach the window beneath. */
-    struct wl_region *empty = wl_compositor_create_region(app.compositor);
-    wl_surface_set_input_region(app.surface, empty);
-    wl_region_destroy(empty);
-
-    app.popup = zwp_input_method_v2_get_input_popup_surface(app.im, app.surface);
-
-    /* Commit initial unmapped state and process any immediate unavailable/activate events. */
-    wl_surface_commit(app.surface);
+    /* Confirm the seat granted us the IME before creating a popup: wlroots
+     * ignores get_input_popup_surface on an unavailable IM, so destroying that
+     * popup later would trigger a Wayland invalid-object protocol error. */
     if (wl_display_roundtrip(app.display) < 0) {
         app.exit_code = 1;
         app.running = false;
+    }
+
+    if (app.running) {
+        app.surface = wl_compositor_create_surface(app.compositor);
+        wl_surface_add_listener(app.surface, &surface_listener, &app);
+
+        /* Click-through: empty input region so pointer events reach the window beneath. */
+        struct wl_region *empty = wl_compositor_create_region(app.compositor);
+        wl_surface_set_input_region(app.surface, empty);
+        wl_region_destroy(empty);
+
+        app.popup = zwp_input_method_v2_get_input_popup_surface(app.im, app.surface);
+
+        /* Commit initial unmapped state and process any immediate activate/unavailable events. */
+        wl_surface_commit(app.surface);
+        if (wl_display_roundtrip(app.display) < 0) {
+            app.exit_code = 1;
+            app.running = false;
+        }
     }
 
     int wl_fd = wl_display_get_fd(app.display);
@@ -571,6 +632,8 @@ int main(int argc, char **argv) {
             wl_display_cancel_read(app.display);
             break;
         }
+
+        flush_im_ack(&app);
 
         int flush_err = 0;
         if (wl_display_flush(app.display) < 0) {
@@ -621,8 +684,14 @@ int main(int argc, char **argv) {
     }
 
     if (app.frame_cb) wl_callback_destroy(app.frame_cb);
-    zwp_input_popup_surface_v2_destroy(app.popup);
-    wl_surface_destroy(app.surface);
+    if (app.popup) {
+        if (app.im_refused) {
+            wl_proxy_destroy((struct wl_proxy *)app.popup);
+        } else {
+            zwp_input_popup_surface_v2_destroy(app.popup);
+        }
+    }
+    if (app.surface) wl_surface_destroy(app.surface);
     zwp_input_method_v2_destroy(app.im);
     zwp_input_method_manager_v2_destroy(app.im_manager);
     destroy_shm_buf(&app.bufs[0]);

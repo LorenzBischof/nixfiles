@@ -172,8 +172,8 @@ in
     (pkgs.callPackage ../../../packages/ovis-desktop.nix { })
     # Pairs with T3 Code's server on the vps (hosts/vps/t3code). Without
     # its bundled claude and codex, so threads run here use our wrappers.
-    # Electron 44 leaves Wayland IME off and defaults text-input to v1, which
-    # Sway does not implement; enable v3 so dictation-caret tracks its caret.
+    # Chromium 135+ enables WaylandTextInputV3 by default, but Wayland IME
+    # still needs --enable-wayland-ime so T3 Code reports its caret to Sway.
     (
       let
         t3codeDesktop = llm-agents.t3code-desktop.override {
@@ -181,13 +181,13 @@ in
         };
       in
       symlinkJoin {
-        inherit (t3codeDesktop) name;
+        inherit (t3codeDesktop) name meta;
         paths = [ t3codeDesktop ];
         nativeBuildInputs = [ makeWrapper ];
         postBuild = ''
           wrapProgram $out/bin/t3code-desktop \
             --set T3CODE_DESKTOP_LAUNCHER_PATH "$out/bin/t3code-desktop" \
-            --add-flags "--ozone-platform-hint=auto --enable-wayland-ime --wayland-text-input-version=3"
+            --add-flags --enable-wayland-ime
         '';
       }
     )
