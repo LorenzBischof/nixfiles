@@ -187,6 +187,20 @@ ECHO_SECONDS = 6  # Brouhaha's training window; shorter audio is tiled up to it
 # fastest on battery (2026-12-09), the echo of a 1.3 s segment in 21 ms.
 CHECK_THREADS = 4
 
+# Live voice check while a segment is open. Measured leave-one-out on 196
+# labelled user segments (2026-12-11), keeping PREROLL in front to preserve the
+# onset of the first syllable: at 0.4 s after VAD onset 95.9% already pass
+# MIN_VOICE (vs 68.4% without preroll), 99.5% by 1.0 s, and 100% (164/164,
+# min 0.48) by 2.0 s. TitaNet runs before Brouhaha because it is 2.6x-16x
+# cheaper on short audio (Brouhaha always tiles to ECHO_SECONDS = 6 s), so
+# other voices short-circuit without running Brouhaha at all. When only C50
+# runs (voiceProfile off or no profile), wait until LIVE_ECHO_SPEECH (~1.15 s
+# voiced, >= 1.65 s with preroll): tiling 0.9 s into 6 s inflated simulated
+# far-field C50 past 9 dB in 45% of clips, dropping to 0% by 1.5 s total.
+LIVE_CHECK_SPEECH = frames(0.4)
+LIVE_ECHO_SPEECH = 3 * LIVE_CHECK_SPEECH  # ~1.15 s voiced (~1.65 s with preroll)
+LIVE_DECIDE_SPEECH = 6 * LIVE_CHECK_SPEECH  # ~2.30 s voiced (~2.80 s with preroll)
+
 KEEP_DAYS = 14  # kept segments older than this are deleted
 
 # Voice mode, see Voice.
@@ -383,6 +397,103 @@ def set_speaking(on):
         emit()
 
 
+class VoiceProbe:
+    """Log whether an open segment sounds like the user speaking nearby.
+
+    Check a growing prefix with preroll until a match or the voiced-audio
+    deadline. The full segment still decides dictation and playback while
+    live scores are compared with real room and mixed-speaker recordings.
+    """
+
+    def __init__(self):
+        self.listener = None
+        self.lock = threading.Lock()
+        self.event = threading.Event()
+        self.generation = 0
+        self.frames = None  # list of frames while checking, None when idle/decided
+        self.voiced = 0
+        self.next_check = LIVE_CHECK_SPEECH
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def attach(self, listener):
+        with self.lock:
+            self.listener = listener
+            if self.frames is not None and self.voiced >= self.next_check:
+                self.event.set()
+
+    def start(self, initial_frames):
+        with self.lock:
+            self.generation += 1
+            self.frames = list(initial_frames)
+            self.voiced = 1
+            self.next_check = LIVE_CHECK_SPEECH
+
+    def push(self, frame, is_voiced):
+        with self.lock:
+            if self.frames is None:
+                return
+            self.frames.append(frame)
+            if is_voiced:
+                self.voiced += 1
+            if self.listener is not None and self.voiced >= self.next_check:
+                self.event.set()
+
+    def stop(self):
+        with self.lock:
+            self.generation += 1
+            self.frames = None
+            self.voiced = 0
+            self.next_check = LIVE_CHECK_SPEECH
+
+    def check_once(self):
+        """Run one pending live check if eligible."""
+        with self.lock:
+            if (
+                self.frames is None
+                or self.listener is None
+                or self.voiced < self.next_check
+            ):
+                return False
+            listener = self.listener
+            use_profile = listener.profile is not None and settings["voiceProfile"]
+            if not use_profile and self.voiced < LIVE_ECHO_SPEECH:
+                self.next_check = LIVE_ECHO_SPEECH
+                return False
+            gen = self.generation
+            voiced_count = self.voiced
+            self.next_check = (
+                sys.maxsize
+                if voiced_count >= LIVE_DECIDE_SPEECH
+                else min(voiced_count + LIVE_CHECK_SPEECH, LIVE_DECIDE_SPEECH)
+            )
+            frames_so_far = self.frames.copy()
+        try:
+            matched, summary = listener.check(
+                np.concatenate(frames_so_far), use_profile
+            )
+        except Exception as e:
+            log(f"  live voice check failed: {e}")
+            return False
+        speech_s = voiced_count * FRAME / RATE
+        with self.lock:
+            if self.frames is None or gen != self.generation:
+                return True
+            if matched:
+                self.frames = None
+                log(f"  live voice: matched at {speech_s:.2f}s ({summary})")
+            elif voiced_count >= LIVE_DECIDE_SPEECH:
+                self.frames = None
+                log(f"  live voice: no match at {speech_s:.2f}s ({summary})")
+        return True
+
+    def run(self):
+        while True:
+            self.event.wait()
+            self.event.clear()
+            while self.check_once():
+                pass
+
+
 def on_mains():
     """Whether a mains supply is online; a machine without one counts as yes."""
     supplies = [
@@ -527,6 +638,7 @@ class Listener:
             args.echo, options, providers=["CPUExecutionProvider"]
         )
         self.pool = concurrent.futures.ThreadPoolExecutor(1)
+        self.lock = threading.Lock()
         self.profile = None
         if not args.profile:
             return
@@ -562,13 +674,29 @@ class Listener:
             speech = frames[:, 0] >= np.percentile(frames[:, 0], 70)
         return float(np.median(frames[speech, 2]))
 
+    def check(self, audio, use_profile):
+        """Quick live check returning (matched, score_summary); runs TitaNet
+        first so other voices skip Brouhaha."""
+        with self.lock:
+            similar = None
+            if use_profile:
+                similar = float(self.voice(audio) @ self.profile)
+                if similar < MIN_VOICE:
+                    return False, f"voice {similar:.2f}"
+            c50 = self.c50(audio)
+        summary = (
+            "" if similar is None else f"voice {similar:.2f} "
+        ) + f"C50 {c50:.0f}"
+        return c50 >= MIN_C50, summary
+
     def __call__(self, audio):
         # The two at once: each takes up to Parakeet's time on a long segment.
-        c50 = self.pool.submit(self.c50, audio)
-        similar = None
-        if self.profile is not None:
-            similar = float(self.voice(audio) @ self.profile)
-        return similar, c50.result()
+        with self.lock:
+            c50 = self.pool.submit(self.c50, audio)
+            similar = None
+            if self.profile is not None:
+                similar = float(self.voice(audio) @ self.profile)
+            return similar, c50.result()
 
 
 def sway_nodes():
@@ -2023,12 +2151,14 @@ def held(words, pauses):
 segments = queue.Queue()
 
 
-def worker():
+def worker(probe):
     # Loaded here rather than at start, so the microphone is open meanwhile:
     # langid alone takes about 2 s to unpickle its model.
     transcribe = Parakeet()
     transcribe.start()
     listener = Listener()
+    if probe is not None:
+        probe.attach(listener)
     identifier = langid.langid.LanguageIdentifier.from_modelstring(
         langid.langid.model, norm_probs=True
     )
@@ -2273,9 +2403,10 @@ class SmartTurn:
 class Segmenter:
     """Cuts speech into segments at the ends of turns and queues them."""
 
-    def __init__(self, vad, turn):
+    def __init__(self, vad, turn, probe=None):
         self.vad = vad
         self.turn = turn
+        self.probe = probe
         self.floor = None  # noise floor in dBFS: falls at once, rises slowly
         self.count = 0  # frames fed so far, the clock segments are stamped with
         self.recent = collections.deque(maxlen=TURN_SECONDS * RATE // FRAME)
@@ -2311,7 +2442,8 @@ class Segmenter:
             self.listen(frame)
             return
         self.current.append(frame)
-        if self.vad(frame) >= STOP:
+        voiced = self.vad(frame) >= STOP
+        if voiced:
             if self.done is not None:  # a pause Smart Turn held, for the log
                 at = (len(self.current) - 1 - self.silence) * FRAME * 1000 // RATE
                 self.pauses.append((at, self.silence * FRAME / RATE, self.done))
@@ -2322,6 +2454,8 @@ class Segmenter:
                 self.barged = voice.barge_in()
         else:
             self.silence += 1
+        if self.probe is not None:
+            self.probe.push(frame, voiced)
         if self.silence == TURN_CHECK and self.speech >= self.min_speech():
             # On the capture thread: the pipe holds the audio meanwhile.
             # Speech that went on within the last one's commit hold is
@@ -2370,6 +2504,8 @@ class Segmenter:
                     self.onset,
                 )
             )
+        if self.probe is not None:
+            self.probe.stop()
         self.reset()
         emit("listening")
 
@@ -2396,6 +2532,8 @@ class Segmenter:
             self.onset = self.count
             # Recording first: replies wait on one or the other throughout.
             emit("recording")
+            if self.probe is not None:
+                self.probe.start(self.current)
             self.joined = commit_at is not None
             if self.joined:
                 log("  speech before the commit: put off")
@@ -2484,8 +2622,9 @@ def worker_died(failure):
 
 threading.excepthook = worker_died
 voice = Voice() if args.coordinator_project and args.tts and args.t3_token else None
-threading.Thread(target=worker, daemon=True).start()
-segmenter = Segmenter(Vad(args.vad), SmartTurn(args.turn))
+probe = None if args.file else VoiceProbe()
+threading.Thread(target=worker, args=(probe,), daemon=True).start()
+segmenter = Segmenter(Vad(args.vad), SmartTurn(args.turn), probe)
 
 if args.file:
     for frame in file_frames(args.file):
