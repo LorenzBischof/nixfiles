@@ -281,6 +281,9 @@ p.add_argument(
     "--coordinator-thread", help="with --file: T3 thread to send each segment to"
 )
 p.add_argument("--settings", help="JSON file of the bar's switches")
+p.add_argument(
+    "--caret-indicator", help="Wayland input-method popup helper driven on stdin"
+)
 args = p.parse_args()
 if args.keypresses:
     CONTINUE = CONTINUE_WATCHED
@@ -381,6 +384,66 @@ def set_speaking(on):
         speaking = on
     if state is not None:  # not before the microphone is open
         emit()
+
+
+class CaretIndicator:
+    """Drives the Wayland dictation-caret helper over stdin ("on" / "off").
+
+    Started when live capture opens and closed when it exits, so the seat's
+    single input-method slot is only held while auto-dictate is running. A
+    missing or failed helper is logged once and ignored: dictation still works.
+    """
+
+    def __init__(self, binary):
+        self.binary = binary
+        self.proc = None
+        self.on = False
+        self.lock = threading.Lock()
+
+    def start(self):
+        with self.lock:
+            if not self.binary or self.proc is not None:
+                return
+            try:
+                self.proc = subprocess.Popen([self.binary], stdin=subprocess.PIPE)
+            except OSError as e:
+                log(f"caret indicator did not start: {e}")
+
+    def set(self, on):
+        reap = None
+        with self.lock:
+            if on == self.on or self.proc is None:
+                return
+            try:
+                self.proc.stdin.write(b"on\n" if on else b"off\n")
+                self.proc.stdin.flush()
+                self.on = on
+            except (BrokenPipeError, OSError, ValueError) as e:
+                log(f"caret indicator stopped: {e}")
+                reap, self.proc, self.on = self.proc, None, False
+        if reap is not None:
+            self._reap(reap)
+
+    def close(self):
+        with self.lock:
+            proc, self.proc, self.on = self.proc, None, False
+        if proc is not None:
+            self._reap(proc)
+
+    @staticmethod
+    def _reap(proc):
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.SubprocessError:
+            proc.kill()
+            proc.wait()
+
+
+caret = CaretIndicator(args.caret_indicator)
 
 
 def on_mains():
@@ -2371,6 +2434,7 @@ class Segmenter:
                 )
             )
         self.reset()
+        caret.set(False)
         emit("listening")
 
     def listen(self, frame):
@@ -2396,6 +2460,7 @@ class Segmenter:
             self.onset = self.count
             # Recording first: replies wait on one or the other throughout.
             emit("recording")
+            caret.set(True)
             self.joined = commit_at is not None
             if self.joined:
                 log("  speech before the commit: put off")
@@ -2447,6 +2512,7 @@ def microphone_frames(segmenter):
     try:
         fd = rec.stdout.fileno()
         fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, 1 << 20)
+        caret.start()
         emit("listening")
         pending = b""
         mains = on_mains()
@@ -2468,6 +2534,7 @@ def microphone_frames(segmenter):
             pending = pending[n * FRAME * 2 :]
             yield from pcm.reshape(n, FRAME)
     finally:
+        caret.close()
         rec.terminate()
         rec.wait()
 

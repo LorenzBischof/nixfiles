@@ -172,9 +172,25 @@ in
     (pkgs.callPackage ../../../packages/ovis-desktop.nix { })
     # Pairs with T3 Code's server on the vps (hosts/vps/t3code). Without
     # its bundled claude and codex, so threads run here use our wrappers.
-    (llm-agents.t3code-desktop.override {
-      t3code = llm-agents.t3code.override { providerPackages = [ ]; };
-    })
+    # Chromium 135+ enables WaylandTextInputV3 by default, but Wayland IME
+    # still needs --enable-wayland-ime so T3 Code reports its caret to Sway.
+    (
+      let
+        t3codeDesktop = llm-agents.t3code-desktop.override {
+          t3code = llm-agents.t3code.override { providerPackages = [ ]; };
+        };
+      in
+      symlinkJoin {
+        inherit (t3codeDesktop) name meta;
+        paths = [ t3codeDesktop ];
+        nativeBuildInputs = [ makeWrapper ];
+        postBuild = ''
+          wrapProgram $out/bin/t3code-desktop \
+            --set T3CODE_DESKTOP_LAUNCHER_PATH "$out/bin/t3code-desktop" \
+            --add-flags --enable-wayland-ime
+        '';
+      }
+    )
     github-cli
     (lib.hiPrio gh)
     # Keep KeePassXC off the AT-SPI bus. Qt uses this address in place
