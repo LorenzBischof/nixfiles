@@ -4,12 +4,12 @@ Microphone -> loudness gate -> Silero VAD -> Smart Turn segments -> (worker)
 Parakeet -> the user's voice, close by? -> English? -> voxtype-text -> wtype.
 
 A segment ends where Smart Turn, asked after TURN_CHECK of silence, says the
-speaker is done (from intonation and pace, not the pause), else after PAUSE,
-and is transcribed and typed at once. What commits it (Enter, a voice
-message) waits until COMMIT_SILENCE has passed since its speech ended; speech
-sooner puts it off, and continues the utterance. The log says which ended a
-segment ("turn 0.91", "timeout, turn 0.10"), the gap since the last segment,
-and in a "held:" line the pauses Smart Turn waited through.
+speaker is done (from intonation and pace, not the pause), else after
+UNFINISHED, and is transcribed and typed at once. What commits it (Enter, a
+voice message) waits COMMIT_SILENCE more; speech sooner puts it off, and
+continues the utterance. The log says which ended a segment
+("turn 0.91", "unfinished, turn 0.10"), the gap since the last segment, and
+in a "held:" line the pauses Smart Turn waited through.
 
 A segment is typed only if
 - it is the user's voice (TitaNet, cosine to the mean of the --profile
@@ -22,7 +22,8 @@ A segment is typed only if
 - it is English: every word in WORDS, or more than SHORT_WORDS and langid
   says so (langid weighs letters, which takes many words);
 - no other app records the microphone (a call, voxtype's own dictation).
-A lone word other than LONE_WORDS is held and judged with what follows.
+A lone word other than LONE_WORDS is held and judged with what follows, as
+is a segment Smart Turn said is unfinished that can't be typed alone yet.
 
 Only typed text, the user's English, is logged as it is, for
 dictation-replacements; any other as digest(). A live segment not typed gets
@@ -103,18 +104,19 @@ def frames(seconds):
 START = 0.5  # speech probability that opens a segment
 STOP = 0.35  # below this a frame counts as silence
 TURN_CHECK = frames(0.2)  # silence after which Smart Turn is asked, as Pipecat does
-TURN_DONE = 0.5  # Smart Turn's probability that ends the segment, at once...
-# ...but a commit (Enter, a voice message) waits until the silence lasts this
-# long. Committing at once, at 0.2 s, cut turns short that went on right
-# after, as LiveKit's 0.5 s minimum avoids; speech within it puts the commit
-# off and continues the utterance instead. 1.2 s left too little room to
-# pause between sentences.
-COMMIT_SILENCE = frames(2)
 TURN_SECONDS = 8  # the audio Smart Turn takes, the turn's last 8 s
-# Silence that ends a segment when Smart Turn says the speaker isn't done.
-# A plain 0.5 s here cut "Could we -" and "Like" off mid-sentence; 1.5 s
-# still felt rushed; 1 s past that.
-PAUSE = frames(2.5)
+TURN_DONE = 0.5  # Smart Turn's probability that ends the segment, at once...
+# ...else this much silence does: the speaker isn't done.
+UNFINISHED = frames(1.5)
+# A commit (Enter, a voice message) waits this much silence after its segment
+# ended, which is 2.2 s after a finished turn and 3.5 s after an unfinished
+# one. Committing at once cut turns short that went on right after, as LiveKit's
+# 0.5 s minimum avoids; speech within it puts the commit off and continues the
+# utterance instead, and the pass over both corrects the screen. 1.2 s after a
+# finished turn left too little room to pause between sentences; an
+# unfinished one committed after 0.5 s cut "Could we -" and "Like" off, and
+# 1.5 s still felt rushed.
+COMMIT_SILENCE = frames(2)
 MIN_SPEECH = frames(0.4)  # shorter segments are noise...
 # ...except one begun within a commit's hold: a word said after a pause that
 # short ("…, too") was part of the segment before while segments ended later.
@@ -1581,12 +1583,15 @@ class Utterance:
         self.pending = False  # whether a commit has something to do
         self.finalized = False  # whether drop_final left text on screen
         self.closed = False  # whether a segment ended it: none continues it
+        self.committed = False  # whether a commit came since its last segment
 
-    def follows(self, start, window):
+    def follows(self, start, window, joined=False):
+        """`joined`: the segment began before this utterance's commit was
+        due, which continues it however long the pause (see joins())."""
         return (
             self.end is not None
             and not self.closed
-            and start - self.end <= CONTINUE
+            and (joined or start - self.end <= CONTINUE)
             and window == self.window
             and (window is not None or args.file)
             # Talked to, it goes to the thread whichever window has focus.
@@ -1615,25 +1620,32 @@ class Utterance:
             return ("voice", title), title
         return focused and focused.get("id"), None
 
-    def joins(self, start, onset):
-        """Whether a segment whose speech began at `onset` is part of this
-        utterance's last turn, as one segment held through a pause that
-        short did while segments ended later: then its text is judged with
-        this one's. That is, it began before this utterance's commit was due
-        (as the capture loop tells it, which commits first on that frame);
-        `start` includes the pre-roll."""
+    def joins(self, start, joined):
+        """Whether a segment is part of this utterance's last turn, as one
+        segment held through a pause that short did while segments ended
+        later: then its text is judged with this one's. That is, `joined`:
+        the capture loop saw its speech begin before the commit was due."""
         if (
-            self.end is None
+            not joined
+            or self.committed  # the commit was due before this one's
+            or self.end is None
             or self.closed
-            or onset >= self.end + COMMIT_SILENCE
             or len(self.audio) >= MAX_UTTERANCE * FRAME
         ):
             return False
         window, _ = self.place([] if args.file else sway_nodes())
-        return self.follows(start, window)
+        return self.follows(start, window, joined=True)
 
     def add(
-        self, audio, text, words, start, end, transcribe, overheard=None, revised=None
+        self,
+        audio,
+        text,
+        words,
+        start,
+        end,
+        transcribe,
+        overheard=None,
+        revised=None,
     ):
         """Type or keep the segment's text. `revised` is the text and words
         of a pass over this utterance's audio and the segment's, made when
@@ -1668,7 +1680,7 @@ class Utterance:
             # often misheard to type.
             log("  playback command outside a coordinator thread, dropped")
             return
-        follows = self.follows(start, window)
+        follows = self.follows(start, window, joined=revised is not None)
         if revised is not None and not follows:
             # Judged only as part of it, it means nothing elsewhere.
             log("  moved on while it was judged: dropped")
@@ -1733,6 +1745,7 @@ class Utterance:
         self.audio, self.typed, self.words = buffer, whole + " ", now
         self.shown = shown
         self.end, self.window = end, window
+        self.committed = False
         # Text made final stays on screen, and still wants its Enter.
         self.pending = bool(cleaned) or self.finalized
         if args.keypresses and not talking:
@@ -1858,7 +1871,15 @@ def is_english(text, identifier, vocabulary):
 
 
 def judge(
-    audio, ended, transcribe, listener, identifier, vocabulary, report, before=None
+    audio,
+    ended,
+    transcribe,
+    listener,
+    identifier,
+    vocabulary,
+    report,
+    before=None,
+    unfinished=False,
 ):
     """The segment's text and words, whether it is a lone word to hold, and,
     for a segment that continues an utterance, the text and words of the
@@ -1868,7 +1889,11 @@ def judge(
 
     `before` is the audio of the utterance the segment joins (see
     Utterance.joins()). The text is judged with it, as one, as it was while a pause that short did not
-    end a segment; who spoke is judged on the segment alone."""
+    end a segment; who spoke is judged on the segment alone.
+
+    `unfinished`: Smart Turn said the speaker isn't done. Text too short,
+    unsure or not English yet is then held like a lone word, and judged with
+    what follows, as one segment held through the pause was."""
     seconds = len(audio) / RATE
     if not args.file and (app := other_recorder()):
         log(f"{seconds:.1f}s: dropped, {app} is recording")
@@ -1888,7 +1913,14 @@ def judge(
         log("  no word timing for the joined pass: judged alone")
         failed = not whole
         text, words, hold, _ = judge(
-            audio, ended, transcribe, listener, identifier, vocabulary, report
+            audio,
+            ended,
+            transcribe,
+            listener,
+            identifier,
+            vocabulary,
+            report,
+            unfinished=unfinished,
         )
         appended = failed and text and not is_command(text)
         return text, words, hold, ("", []) if appended else None
@@ -1934,6 +1966,12 @@ def judge(
         report(kind, why, text, scores)
         return result
 
+    def skip(why, result):
+        # Up to MAX_SEGMENT, as one segment held through the pauses would be.
+        if unfinished and len(audio) < MAX_SEGMENT * FRAME:
+            return verdict("held", f"unfinished, {why}", ("", words, True, None))
+        return verdict("skipped", why, result)
+
     other = []
     if similar is not None and similar < MIN_VOICE and settings["voiceProfile"]:
         other.append(f"voice profile {similar:.2f}")
@@ -1946,18 +1984,16 @@ def judge(
     if SEND.match(text) or (before is None and is_command(text)):
         return verdict("typed", "command", (text, words, False, None))
     if unsure:
-        return verdict(
-            "skipped", "confidence " + ", ".join(unsure), ("", words, False, None)
-        )
+        return skip("confidence " + ", ".join(unsure), ("", words, False, None))
     if count == 1 and found[0].lower() in LONE_WORDS:
         return verdict("typed", "lone word listed", (text, words, False, revised))
     if count == 1:
         return verdict("held", "one word", ("", words, True, None))
     if count < MIN_WORDS:
-        return verdict("skipped", "too short", ("", words, False, None))
+        return skip("too short", ("", words, False, None))
     english, why = is_english(whole, identifier, vocabulary)
     if not english:
-        return verdict("skipped", f"not English, {why}", (None, words, False, None))
+        return skip(f"not English, {why}", (None, words, False, None))
     return verdict("typed", why, (text, words, False, revised))
 
 
@@ -1982,7 +2018,8 @@ def held(words, pauses):
 
 
 # The capture loop's events, in the order heard: ("segment", audio, start,
-# end, ended, pauses, overheard, barged, onset) and ("commit",).
+# end, joined, unfinished, ended, pauses, overheard, barged, onset) and
+# ("commit",). `joined`: its speech began before the last one's commit.
 segments = queue.Queue()
 
 
@@ -2000,42 +2037,71 @@ def worker():
         vocabulary = {line.strip().lower() for line in f}
     utterance = Utterance()
     last_end = None
-    # A lone word's (audio, start, end, keypress token, overheard, onset),
-    # held back.
+    # A lone word's, or unfinished text's, (audio, start, end, joined,
+    # unfinished, keypress token, overheard, onset), held back.
     lone = None
     while True:
         kind, *event = segments.get()
         if kind == "commit":
+            if lone is not None and lone[4]:
+                # Nothing followed to judge it with.
+                log("  held unfinished text dropped at the commit")
+                lone = None
+            elif lone is not None:  # what follows comes after the commit
+                lone = (*lone[:3], False, *lone[4:])
             try:
                 utterance.commit()
             except Exception as e:
                 log(f"commit failed: {e}")
                 utterance = Utterance()
+            # Left open, a dictation is continued only after CONTINUE's rules.
+            utterance.committed = True
             global commits_queued
             with commits_lock:
                 commits_queued -= 1
             segments.task_done()
             continue
-        audio, start, end, ended, pauses, overheard, barged, onset = event
+        (
+            audio,
+            start,
+            end,
+            joined,
+            unfinished,
+            ended,
+            pauses,
+            overheard,
+            barged,
+            onset,
+        ) = event
         # The gap tells a turn cut too early, and spoken on at once, from a new one.
         if last_end is not None:
             ended += f", after {(start - last_end) * FRAME / RATE:.1f}s"
         last_end = end
         # A lone word held back goes in front, to be judged with what follows.
         if lone is not None:
-            lone_audio, lone_start, lone_end, lone_keys, lone_overheard, lone_onset = (
-                lone
-            )
+            (
+                lone_audio,
+                lone_start,
+                lone_end,
+                lone_joined,
+                lone_unfinished,
+                lone_keys,
+                lone_overheard,
+                lone_onset,
+            ) = lone
             lone = None
-            if start - lone_end <= CONTINUE and (
+            # Unfinished text, only before its commit (it is dropped then):
+            # after it, its words would weigh on what follows.
+            if (joined if lone_unfinished else start - lone_end <= CONTINUE) and (
                 not args.keypresses or keypresses() == lone_keys
             ):
                 shift = len(lone_audio) * 1000 // RATE
                 pauses = [(at + shift, s, p) for at, s, p in pauses]
                 audio, start = np.concatenate([lone_audio, audio]), lone_start
-                onset = lone_onset
+                onset, joined = lone_onset, lone_joined
+                unfinished = unfinished or lone_unfinished
                 overheard = lone_overheard or overheard
-                ended += ", with the held word"
+                ended += ", with the held text"
         # Without a verdict, the segment was dropped for another recorder,
         # had no text, or failed.
         note = {"seconds": round(len(audio) / RATE, 2), "ended": ended, "verdict": None}
@@ -2058,7 +2124,7 @@ def worker():
 
         try:
             try:
-                before = utterance.audio if utterance.joins(start, onset) else None
+                before = utterance.audio if utterance.joins(start, joined) else None
                 text, words, hold, revised = judge(
                     audio,
                     ended,
@@ -2068,6 +2134,7 @@ def worker():
                     vocabulary,
                     report,
                     before,
+                    unfinished,
                 )
             finally:
                 keep_segment(audio, note)
@@ -2088,6 +2155,9 @@ def worker():
                     audio,
                     start,
                     end,
+                    joined,
+                    # A lone word waits as long as ever (CONTINUE).
+                    unfinished and len(words) > 1,
                     keypresses() if args.keypresses else None,
                     overheard,
                     onset,
@@ -2232,8 +2302,7 @@ class Segmenter:
         self.count += 1
         self.recent.append(frame)
         if self.idle:
-            # Due before this frame's speech, which then can't put it off:
-            # a segment ended by PAUSE is past it already.
+            # Due before this frame's speech, which then can't put it off.
             if commit_at is not None and self.count >= commit_at:
                 with commits_lock:
                     commits_queued += 1
@@ -2261,27 +2330,30 @@ class Segmenter:
             self.done = self.turn(np.concatenate(heard))
         if self.done is not None and self.done >= TURN_DONE:
             self.end(f"turn {self.done:.2f}")
-        elif self.silence >= PAUSE or (
-            # A click in the hold: over, rather than hold the commit to PAUSE.
+        elif self.done is not None and self.silence >= UNFINISHED:
+            self.end(f"unfinished, turn {self.done:.2f}", unfinished=True)
+        elif self.silence >= UNFINISHED or (
+            # A click in the hold: over at once, rather than hold the commit.
             self.joined
             and self.silence >= TURN_CHECK
             and self.speech < self.min_speech()
         ):
-            done = "unasked" if self.done is None else f"{self.done:.2f}"
-            self.end(f"timeout, turn {done}")
+            # Too short to ask Smart Turn: noise, dropped, or a click, which
+            # re-arms the commit it put off.
+            self.end("timeout, turn unasked")
         elif len(self.current) >= MAX_SEGMENT:
             self.end("max segment")
 
     def min_speech(self):
         return MIN_JOINED_SPEECH if self.joined else MIN_SPEECH
 
-    def end(self, ended):
+    def end(self, ended, unfinished=False):
         global commit_at
         end = self.count - self.silence
         # Speech too short to judge (noise) re-arms the commit it put off, or
         # that would wait on a segment that never comes.
         if self.speech >= MIN_SPEECH or self.joined:
-            commit_at = end + COMMIT_SILENCE
+            commit_at = self.count + COMMIT_SILENCE
         if self.speech >= self.min_speech():
             segments.put(
                 (
@@ -2289,6 +2361,8 @@ class Segmenter:
                     np.concatenate(self.current),
                     self.count - len(self.current),
                     end,
+                    self.joined,
+                    unfinished,
                     ended,
                     self.pauses,
                     self.overheard,
@@ -2334,8 +2408,11 @@ def file_frames(path):
         pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
     for i in range(0, len(pcm) - FRAME + 1, FRAME):
         yield pcm[i : i + FRAME]
-    # Trailing silence, so the last segment closes.
-    yield from [np.zeros(FRAME, dtype=np.int16)] * (PAUSE + 1)
+    # Trailing silence, so the last segment closes and commits, with room for
+    # the VAD to hear speech a little into it.
+    yield from [np.zeros(FRAME, dtype=np.int16)] * (
+        UNFINISHED + COMMIT_SILENCE + frames(0.5)
+    )
 
 
 class Unplugged(Exception):
