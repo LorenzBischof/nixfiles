@@ -137,7 +137,7 @@ BarModule {
             // The verb is fixed at the click, not by a binding a queued
             // start would read later.
             onToggleSchedule: schedule.exec([Config.systemctl, root.scheduled ? "stop" : "start", "--no-ask-password", "nixos-upgrade.timer"])
-            onOpenCommit: url => {
+            onOpenUrl: url => {
                 Qt.openUrlExternally(url);
                 root.closeDropdown();
             }
