@@ -27,7 +27,8 @@ is a segment Smart Turn said is unfinished that can't be typed alone yet.
 
 Only typed text, the user's English, is logged as it is, for
 dictation-replacements; any other as digest(). A live segment not typed gets
-a notification saying why.
+a notification saying why. The first live probe match with the voice profile
+shows a silent notification while the segment is still open.
 
 A segment that follows a typed one within CONTINUE, into the same window with
 no key pressed in between (--keypresses), continues its utterance: the audio
@@ -398,11 +399,11 @@ def set_speaking(on):
 
 
 class VoiceProbe:
-    """Log whether an open segment sounds like the user speaking nearby.
+    """Check whether an open segment sounds like the user speaking nearby.
 
     Check a growing prefix with preroll until a match or the voiced-audio
-    deadline. The full segment still decides dictation and playback while
-    live scores are compared with real room and mixed-speaker recordings.
+    deadline. Notify on a live match with the profile. The full segment still
+    decides dictation and playback.
     """
 
     def __init__(self):
@@ -484,6 +485,10 @@ class VoiceProbe:
             elif voiced_count >= LIVE_DECIDE_SPEECH:
                 self.frames = None
                 log(f"  live voice: no match at {speech_s:.2f}s ({summary})")
+        # The result belongs to the open segment when accepted above. Let
+        # capture continue while notify-send talks to the desktop.
+        if matched and use_profile:
+            notify_segment("Voice matched your profile", silent=True)
         return True
 
     def run(self):
@@ -727,15 +732,15 @@ def keypresses():
         return None
 
 
-def notify_segment(title, text):
-    """A notification with the verdict and why as its title, the text below."""
+def notify_segment(title, text="", *, silent=False):
+    """Show a desktop notification about live speech or its verdict."""
     if args.file:
         return
+    command = ["notify-send", "--app-name=auto-dictate", "--urgency=low"]
+    if silent:
+        command.append("--hint=boolean:suppress-sound:true")
     try:
-        subprocess.run(
-            ["notify-send", "--app-name=auto-dictate", "--urgency=low", title, text],
-            timeout=5,
-        )
+        subprocess.run([*command, title, text], timeout=5)
     except (OSError, subprocess.SubprocessError):
         pass
 
