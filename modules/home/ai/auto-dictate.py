@@ -105,10 +105,11 @@ STOP = 0.35  # below this a frame counts as silence
 TURN_CHECK = frames(0.2)  # silence after which Smart Turn is asked, as Pipecat does
 TURN_DONE = 0.5  # Smart Turn's probability that ends the segment, at once...
 # ...but a commit (Enter, a voice message) waits until the silence lasts this
-# much longer. Committing at once, at 0.2 s, cut turns short that went on right
+# long. Committing at once, at 0.2 s, cut turns short that went on right
 # after, as LiveKit's 0.5 s minimum avoids; speech within it puts the commit
-# off and continues the utterance instead.
-COMMIT_SILENCE = TURN_CHECK + frames(1)
+# off and continues the utterance instead. 1.2 s left too little room to
+# pause between sentences.
+COMMIT_SILENCE = frames(2)
 TURN_SECONDS = 8  # the audio Smart Turn takes, the turn's last 8 s
 # Silence that ends a segment when Smart Turn says the speaker isn't done.
 # A plain 0.5 s here cut "Could we -" and "Like" off mid-sentence; 1.5 s
