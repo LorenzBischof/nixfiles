@@ -4,10 +4,12 @@ Microphone -> loudness gate -> Silero VAD -> Smart Turn segments -> (worker)
 Parakeet -> the user's voice, close by? -> English? -> voxtype-text -> wtype.
 
 A segment ends where Smart Turn, asked after TURN_CHECK of silence, says the
-speaker is done (from intonation and pace, not the pause): then after
-TURN_HOLD more, else after PAUSE. The log says which ended it ("turn 0.91",
-"timeout, turn 0.10"), the gap since the last segment, and in a "held:" line
-the pauses Smart Turn waited through.
+speaker is done (from intonation and pace, not the pause), else after PAUSE,
+and is transcribed and typed at once. What commits it (Enter, a voice
+message) waits until COMMIT_SILENCE has passed since its speech ended; speech
+sooner puts it off, and continues the utterance. The log says which ended a
+segment ("turn 0.91", "timeout, turn 0.10"), the gap since the last segment,
+and in a "held:" line the pauses Smart Turn waited through.
 
 A segment is typed only if
 - it is the user's voice (TitaNet, cosine to the mean of the --profile
@@ -32,7 +34,8 @@ not yet final is transcribed again and the screen corrected, backspacing only
 from where the two differ. Words two passes agree on up to a sentence end are
 final and their audio is dropped. Cleanup (voxtype-text with voxtype's config:
 fillers, replacements, "scratch that") runs on the whole utterance after it is
-judged. A closing "send it" presses Enter.
+judged. A closing "send it" presses Enter at once; while the bar's
+"autoSubmit" is on, the commit presses it.
 
 Parakeet runs in voxtype's GGUF worker, loaded once: `voxtype transcribe`
 would load the model for every segment. A worker thread transcribes while
@@ -62,6 +65,7 @@ directory, WORDS an English word list, one word per line.
 """
 
 import argparse
+import collections
 import concurrent.futures
 import fcntl
 import hashlib
@@ -99,16 +103,21 @@ def frames(seconds):
 START = 0.5  # speech probability that opens a segment
 STOP = 0.35  # below this a frame counts as silence
 TURN_CHECK = frames(0.2)  # silence after which Smart Turn is asked, as Pipecat does
-TURN_DONE = 0.5  # Smart Turn's probability that ends the segment...
-# ...once the silence lasts this much longer. Ending at once, at 0.2 s, cut
-# turns short that went on right after, as LiveKit's 0.5 s minimum avoids.
-TURN_HOLD = frames(1)
+TURN_DONE = 0.5  # Smart Turn's probability that ends the segment, at once...
+# ...but a commit (Enter, a voice message) waits until the silence lasts this
+# much longer. Committing at once, at 0.2 s, cut turns short that went on right
+# after, as LiveKit's 0.5 s minimum avoids; speech within it puts the commit
+# off and continues the utterance instead.
+COMMIT_SILENCE = TURN_CHECK + frames(1)
 TURN_SECONDS = 8  # the audio Smart Turn takes, the turn's last 8 s
 # Silence that ends a segment when Smart Turn says the speaker isn't done.
 # A plain 0.5 s here cut "Could we -" and "Like" off mid-sentence; 1.5 s
-# still felt rushed. TURN_HOLD past that.
+# still felt rushed; 1 s past that.
 PAUSE = frames(2.5)
-MIN_SPEECH = frames(0.4)  # shorter segments are noise
+MIN_SPEECH = frames(0.4)  # shorter segments are noise...
+# ...except one begun within a commit's hold: a word said after a pause that
+# short ("…, too") was part of the segment before while segments ended later.
+MIN_JOINED_SPEECH = frames(0.15)
 MAX_SEGMENT = frames(30)
 PREROLL = frames(0.5)  # audio kept from before the VAD fired
 GATE = 10  # dB over the noise floor that wakes the VAD
@@ -285,6 +294,7 @@ def digest(text):
 # The bar's settings and what each is when the file doesn't say.
 SWITCHES = {
     "autoSend": True,
+    "autoSubmit": False,
     "readAloud": True,
     "soundCues": True,
     "voiceProfile": True,
@@ -326,6 +336,12 @@ class Settings:
 settings = Settings(args.settings)
 state = None
 recording = speaking = False
+# The frame on the segment clock the next commit is due at, if one waits:
+# set by the capture loop, which queues ("commit",) then.
+commit_at = None
+# Commits queued and not done yet; with commit_at, what replies wait on.
+commits_queued = 0
+commits_lock = threading.Lock()
 status_lock = threading.Lock()
 
 
@@ -483,7 +499,11 @@ class Parakeet:
         reply = json.loads(self.proc.stdout.readline() or b"{}")
         if not reply.get("ok"):
             log(f"transcription failed: {reply.get('error', 'worker exited')}")
+            # Reaped, so the next request starts a new one rather than
+            # writing to this one as it dies.
             self.proc.kill()
+            self.proc.wait()
+            self.proc = None
             return "", []
         return reply["text"].strip(), reply.get("words", [])
 
@@ -657,18 +677,26 @@ def send_it(text):
 
 
 def type_text(old, new):
-    """Turn the typed `old` into `new`, backspacing from where they differ."""
+    """Turn the typed `old` into `new`, backspacing from where they differ.
+    Whether wtype says it did."""
     keep = len(os.path.commonprefix([old, new]))
     erase, add = len(old) - keep, new[keep:]
     if args.dry_run or (not erase and not add):
-        return
+        return True
     keys = ["-k", "BackSpace"] * erase
-    subprocess.run(["wtype", *keys, "--", add] if add else ["wtype", *keys])
+    cmd = ["wtype", *keys, "--", add] if add else ["wtype", *keys]
+    if subprocess.run(cmd).returncode:
+        log("  typing failed")
+        return False
+    return True
 
 
 def press_enter():
-    if not args.dry_run:
-        subprocess.run(["wtype", "-k", "Return"])
+    """Press Enter; whether wtype says it did."""
+    if args.dry_run or not subprocess.run(["wtype", "-k", "Return"]).returncode:
+        return True
+    log("  Enter failed")
+    return False
 
 
 class T3Error(Exception):
@@ -1083,10 +1111,13 @@ class Speaker:
                     self.drop_held()
                 time.sleep(0.05)
                 continue
-            if recording and self.player is None:
-                # The user is speaking (a segment is open): a reply waits
-                # until they are done rather than starting over them. One
-                # already playing is cut off by a barge-in instead.
+            if (
+                recording or commit_at is not None or commits_queued
+            ) and self.player is None:
+                # The user is speaking (a segment is open, or its commit
+                # waits on whether they go on): a reply waits until they are
+                # done rather than starting over them. One already playing
+                # is cut off by a barge-in instead.
                 time.sleep(0.05)
                 continue
             reading, take = settings["readAloud"], None
@@ -1157,8 +1188,8 @@ class Voice:
     """Talking to a T3 thread rather than dictating into it.
 
     While a T3 window, focused or not, shows a coordinator thread (its
-    title is "project / thread title"), each segment of the user's English is
-    sent to that thread through T3's MCP endpoint, and its new assistant text
+    title is "project / thread title"), the user's English is sent to that
+    thread through T3's MCP endpoint, an utterance at a time, and its new assistant text
     is read aloud as it streams, until another thread is talked to or the
     user types to this one: replies to a typed message stay silent. A chime
     says a message is going; a soft hum, that the agent is running a turn.
@@ -1362,6 +1393,7 @@ class Voice:
                 self.last
                 and self.last[0] == thread
                 and start is not None
+                and self.last[1] is not None
                 and start - self.last[1] <= RESTART
                 and self.running
             ):
@@ -1520,23 +1552,43 @@ def agreed_sentences(before, now):
     return same
 
 
+def focused_window(nodes):
+    """The focused sway node, or None."""
+    return next((n for n in nodes if n.get("focused")), None)
+
+
 class Utterance:
-    """What was typed since the last long pause and is not final yet, the
-    audio it came from, and the words of the last pass over that audio."""
+    """What was said since the last commit, or typed since the last long
+    pause, and is not final yet; the audio it came from, and the words of
+    the last pass over that audio.
+
+    Dictated, each segment is typed as soon as it is transcribed; talked to
+    a coordinator thread, it waits for commit()."""
+
+    told_keypresses = False  # whether auto-submit said it can't work
 
     def __init__(self):
         self.audio = np.zeros(0, dtype=np.int16)
         self.typed, self.words, self.end, self.window = "", [], None, None
         self.shown = ""  # self.typed as cleaned, which is what is on screen
         self.keys = None  # the keypress token after typing
+        self.start = None  # where its first segment's speech started
+        self.title = None  # the coordinator thread talked to, if not dictated
+        self.talking = False
+        self.note = ""  # what voice.interrupted() said as it began
+        self.pending = False  # whether a commit has something to do
+        self.finalized = False  # whether drop_final left text on screen
+        self.closed = False  # whether a segment ended it: none continues it
 
     def follows(self, start, window):
         return (
             self.end is not None
+            and not self.closed
             and start - self.end <= CONTINUE
             and window == self.window
             and (window is not None or args.file)
-            and self.untouched()
+            # Talked to, it goes to the thread whichever window has focus.
+            and (self.talking or self.untouched())
         )
 
     def untouched(self):
@@ -1549,34 +1601,88 @@ class Utterance:
         log("  typed in between: starting anew")
         return False
 
-    def add(self, audio, text, words, start, end, transcribe, overheard=None):
+    @staticmethod
+    def place(nodes):
+        """Where a segment goes now: the focused window's id, or ("voice",
+        title) for a coordinator thread talked to, and that title."""
+        focused = focused_window(nodes)
+        # Auto-send off in the bar: a coordinator thread is dictated into like
+        # any other window, and only while it is focused.
+        title = voice.target(nodes) if voice and settings["autoSend"] else None
+        if title is not None or (voice and args.file and args.coordinator_thread):
+            return ("voice", title), title
+        return focused and focused.get("id"), None
+
+    def joins(self, start, onset):
+        """Whether a segment whose speech began at `onset` is part of this
+        utterance's last turn, as one segment held through a pause that
+        short did while segments ended later: then its text is judged with
+        this one's. That is, it began before this utterance's commit was due
+        (as the capture loop tells it, which commits first on that frame);
+        `start` includes the pre-roll."""
+        if (
+            self.end is None
+            or self.closed
+            or onset >= self.end + COMMIT_SILENCE
+            or len(self.audio) >= MAX_UTTERANCE * FRAME
+        ):
+            return False
+        window, _ = self.place([] if args.file else sway_nodes())
+        return self.follows(start, window)
+
+    def add(
+        self, audio, text, words, start, end, transcribe, overheard=None, revised=None
+    ):
+        """Type or keep the segment's text. `revised` is the text and words
+        of a pass over this utterance's audio and the segment's, made when
+        the segment joins it (see joins())."""
         nodes = [] if args.file else sway_nodes()
-        focused = next((n for n in nodes if n.get("focused")), None)
-        window = focused and focused.get("id")
-        if focused:
+        if focused := focused_window(nodes):
             # Where the text went, for the log; not the title, which can
             # hold what was typed.
             app = focused.get("app_id") or (focused.get("window_properties") or {}).get(
                 "class"
             )
             log(f"  window: {app}")
-        # Auto-send off in the bar: a coordinator thread is dictated into like
-        # any other window, and only while it is focused.
-        title = voice.target(nodes) if voice and settings["autoSend"] else None
-        if title is not None or (voice and args.file and args.coordinator_thread):
-            self.talk(text, title, overheard, start, end)
-            return
-        if any(c.match(text) for c in PLAYBACK) and len(WORD.findall(text)) == 1:
+        window, title = self.place(nodes)
+        talking = isinstance(window, tuple)
+        # Commands said alone, which a segment joining this utterance is not.
+        if talking and revised is None:
+            # These act at once, and on nothing said before.
+            if CLEAR.match(text):
+                self.commit()
+                self.__init__()
+                voice.clear(title)
+                return
+            if voice.playback(text):
+                return
+        elif (
+            not talking
+            and revised is None
+            and any(c.match(text) for c in PLAYBACK)
+            and len(WORD.findall(text)) == 1
+        ):
             # Let through for coordinator threads only: a lone word is too
             # often misheard to type.
             log("  playback command outside a coordinator thread, dropped")
             return
         follows = self.follows(start, window)
+        if revised is not None and not follows:
+            # Judged only as part of it, it means nothing elsewhere.
+            log("  moved on while it was judged: dropped")
+            return
         if SEND.match(text):
-            # A "send it" of its own: Enter on what is typed, left as it is,
-            # rather than a pass over the utterance with "send it" on the end.
-            if follows:
-                type_text(self.shown, self.shown.rstrip())
+            # A "send it" of its own: commit what is open at once, left as it
+            # is, rather than a pass over the utterance with "send it" on the
+            # end. Dictated, Enter goes to what is focused even with nothing
+            # open; talked, it alone sends nothing.
+            if talking or self.talking:
+                self.commit()  # what was said goes, wherever it went
+            if talking:
+                return
+            if follows and not type_text(self.shown, self.shown.rstrip()):
+                self.__init__()
+                return
             log("  send")
             press_enter()
             self.__init__()
@@ -1590,55 +1696,115 @@ class Utterance:
             follows = False
         if follows:
             buffer = np.concatenate([self.audio, audio])
-            whole, now = transcribe(buffer)
+            # An empty pass is one that failed: the segment is appended.
+            whole, now = revised if revised is not None else transcribe(buffer)
             if not whole:  # the worker failed: append the segment as it is
                 whole, now = f"{self.typed.rstrip()} {text}", []
             log(f"  revised: {self.typed.rstrip()!r} -> {whole!r}")
             final = agreed_sentences(self.words, now)
         else:
+            # A message open goes first, as it was. Dictated text is on
+            # screen already: Enter now would split it from what follows
+            # (the cap above), or go where the text did not (a new window).
+            if self.talking:
+                self.commit()
             self.__init__()
+            self.start, self.title, self.talking = start, title, talking
             buffer, whole, now, final = audio, text, words, 0
         cleaned, send = send_it(clean(whole))
         if cleaned != whole or send:
             log(f"  cleaned: {cleaned!r}" + (", send" if send else ""))
-        # The space a following segment needs, unless the prompt is sent.
-        shown = cleaned + " " if cleaned and not send else cleaned
-        type_text(self.shown, shown)
-        if send:
-            press_enter()
-            self.__init__()
-            return
+        if talking:
+            # Stop a reply being read now, not once the message goes; the
+            # note says what was heard of the first one cut.
+            if cleaned:
+                note = voice.interrupted(overheard)
+                self.note = self.note or note
+            shown = cleaned
+        else:
+            # The space a following segment needs, unless the prompt is sent.
+            shown = cleaned + " " if cleaned and not send else cleaned
+            if not type_text(self.shown, shown):
+                # What is on screen is unknown: nothing to revise or submit.
+                self.__init__()
+                return
         self.audio, self.typed, self.words = buffer, whole + " ", now
         self.shown = shown
         self.end, self.window = end, window
-        if args.keypresses:
+        # Text made final stays on screen, and still wants its Enter.
+        self.pending = bool(cleaned) or self.finalized
+        if args.keypresses and not talking:
             self.keys = keypresses()
-        if final:
+        if send:
+            if talking:
+                self.commit()
+            else:
+                press_enter()
+            self.__init__()
+            return
+        # Talked, the message is whole: its words are not split from it.
+        if final and not talking:
             self.drop_final(final)
 
-    def talk(self, text, title, overheard=None, start=None, end=None):
-        """Send a segment to a coordinator thread at once, rather than keep
-        it open for the next to revise: Smart Turn has said the turn is over.
-        A "send it" is dropped, and alone sends nothing more; "clear context"
-        alone sends nothing, and the next message starts a fresh session."""
+    def commit(self):
+        """Send what is open: the message to the thread, or Enter on what
+        was typed while the bar's "autoSubmit" is on and it is still where
+        it was typed. A dictation left uncommitted stays open, for a
+        segment to continue."""
+        if not self.pending:
+            return
+        self.pending = False
+        if self.talking:
+            if not settings["autoSend"] and not args.file:
+                # Switched off while the commit waited: nothing goes.
+                log("  voice: auto-send off, not sent")
+                self.__init__()
+                return
+            message = self.shown.strip()
+            # A reply that came while the commit waited stops too.
+            note = voice.interrupted()
+            self.note = self.note or note
+            if self.note and self.title not in voice.fresh:
+                message += "\n\n" + self.note  # a fresh session has no use for it
+            message += "\n\n" + SPOKEN
+            log(f"  voice: send {message!r}")
+            voice.send(
+                message,
+                self.title,
+                args.coordinator_thread if args.file else None,
+                self.start,
+                self.end,
+            )
+            self.__init__()
+            return
+        if not settings["autoSubmit"]:
+            return
+        # Only where it can tell that the text is still as typed: in the
+        # window it went to, with no key pressed since.
+        if not args.keypresses and not (args.file and args.dry_run):
+            log("  auto-submit needs --keypresses: not sent")
+            if not Utterance.told_keypresses:
+                Utterance.told_keypresses = True
+                notify_segment(
+                    "Auto-submit", "Needs keypress-activity to tell edits: not sent"
+                )
+            return
+        if args.file and not args.dry_run:
+            log("  auto-submit: no window to check in a file run, not sent")
+            return
+        if not args.file:
+            focused = focused_window(sway_nodes())
+            if self.window is None or (focused and focused.get("id")) != self.window:
+                log("  auto-submit: focus moved, not sent")
+                self.__init__()
+                return
+        if not self.untouched():
+            self.__init__()
+            return
+        log("  auto-submit")
+        if type_text(self.shown, self.shown.rstrip()):
+            press_enter()
         self.__init__()
-        if CLEAR.match(text):
-            voice.clear(title)
-            return
-        if voice.playback(text):
-            return
-        cleaned, _ = send_it(clean(text))
-        if not cleaned:
-            return
-        heard = voice.interrupted(overheard)
-        message = cleaned
-        if heard and title not in voice.fresh:  # a fresh session has no use for it
-            message += "\n\n" + heard
-        message += "\n\n" + SPOKEN
-        log(f"  voice: send {message!r}")
-        voice.send(
-            message, title, args.coordinator_thread if args.file else None, start, end
-        )
 
     def drop_final(self, n):
         """Leave the first n words as typed for good, and their audio out of
@@ -1663,6 +1829,7 @@ class Utterance:
         self.typed = self.typed[len(prefix) :].lstrip()
         self.shown = self.shown[len(shown) :].lstrip()
         self.words = [{**w, "t0": w["t0"] - cut, "t1": w["t1"] - cut} for w in rest]
+        self.finalized = True
         log(f"  final: {prefix!r}, {len(self.audio) / RATE:.1f}s left")
 
 
@@ -1688,33 +1855,62 @@ def is_english(text, identifier, vocabulary):
     return english, f"{lang} {confidence:.2f}, {unknown} unknown words"
 
 
-def judge(audio, ended, transcribe, listener, identifier, vocabulary, report):
-    """The segment's text, its words, and whether it is a lone word to hold.
-    The text is None if it is something other than English, "" if it is
-    nothing to go by (noise, a lone word). `ended` says what ended the
-    segment, for the log."""
+def judge(
+    audio, ended, transcribe, listener, identifier, vocabulary, report, before=None
+):
+    """The segment's text and words, whether it is a lone word to hold, and,
+    for a segment that continues an utterance, the text and words of the
+    pass over both. The text is None if it is something other than English,
+    "" if it is nothing to go by (noise, a lone word). `ended` says what
+    ended the segment, for the log.
+
+    `before` is the audio of the utterance the segment joins (see
+    Utterance.joins()). The text is judged with it, as one, as it was while a pause that short did not
+    end a segment; who spoke is judged on the segment alone."""
     seconds = len(audio) / RATE
     if not args.file and (app := other_recorder()):
         log(f"{seconds:.1f}s: dropped, {app} is recording")
-        return None, [], False
+        return None, [], False, None
     started = time.monotonic()
     # Who spoke is told while Parakeet transcribes, in its own process.
     # Its reply is read even if that fails, or the next segment would get it.
-    transcribe.send(audio)
+    transcribe.send(audio if before is None else np.concatenate([before, audio]))
     try:
         similar, c50 = listener(audio)
     finally:
-        text, words = transcribe.receive()
-    p = [w["p"] for w in words if "p" in w]
+        whole, all_words = transcribe.receive()
+    if before is not None and not all_words:
+        # Failed, or too long for one pass, which leaves out the words'
+        # timing: the segment alone, then. After a failure, add() appends
+        # its text rather than ask again for the pass that failed.
+        log("  no word timing for the joined pass: judged alone")
+        failed = not whole
+        text, words, hold, _ = judge(
+            audio, ended, transcribe, listener, identifier, vocabulary, report
+        )
+        appended = failed and text and not is_command(text)
+        return text, words, hold, ("", []) if appended else None
+    # The segment's own words, on its own clock: those mostly after the
+    # audio before, as a word can start a frame or two early.
+    cut = 0 if before is None else len(before) * 1000 // RATE
+    words = [
+        {**w, "t0": max(0, w["t0"] - cut), "t1": max(0, w["t1"] - cut)}
+        for w in all_words
+        if w["t0"] + w["t1"] >= 2 * cut
+    ]
+    text = whole if before is None else " ".join(w["text"] for w in words)
+    revised = None if before is None else (whole, all_words)
+    p = [w["p"] for w in all_words if "p" in w]
     # Every word's confidence, whatever the verdict, so any rule can be tried
-    # on the log.
+    # on the log; with what it continues, those words' too.
     # "p min": each word's least sure token. Lines before 2026-12-03 say
     # "p" and hold the mean of its tokens, which runs higher; don't compare
     # the two.
-    head = f"{seconds:.1f}s {ended} -> {time.monotonic() - started:.2f}s p min [{' '.join(f'{x:.2f}' for x in p)}]"
-    if not text:
-        return "", words, False
-    found = WORD.findall(text)  # so "820, 20." has none
+    joined = "" if before is None else f" with {len(all_words) - len(words)} before"
+    head = f"{seconds:.1f}s {ended} -> {time.monotonic() - started:.2f}s p min{joined} [{' '.join(f'{x:.2f}' for x in p)}]"
+    if not text:  # noise, or a cough after what it joins
+        return "", words, False, None
+    found = WORD.findall(whole)  # so "820, 20." has none
     count = len(found)
     ranked = sorted(p) or [1.0]
     weakest = ranked[: max(1, len(ranked) // 3)]
@@ -1730,6 +1926,7 @@ def judge(audio, ended, transcribe, listener, identifier, vocabulary, report):
     def verdict(kind, why, result):
         # Only typed text, the user's English, is logged as it is, ending
         # " type: 'text'" for dictation-replacements; the rest as a hash.
+        # The segment's own words only: what it continues was logged.
         said = f"type: {text!r}" if kind == "typed" else digest(text)
         log(f"{head} {kind}, {why}, {scores}, {said}")
         report(kind, why, text, scores)
@@ -1741,25 +1938,34 @@ def judge(audio, ended, transcribe, listener, identifier, vocabulary, report):
     if c50 < MIN_C50:
         other.append(f"echo C50 {c50:.0f}")
     if other:  # another voice: ends the utterance, as a drop does
-        return verdict("skipped", ", ".join(other), (None, words, False))
-    if (
+        return verdict("skipped", ", ".join(other), (None, words, False, None))
+    # Commands are what the segment says alone; after what it joins, only
+    # "send it" is one, as "make it faster" is not.
+    if SEND.match(text) or (before is None and is_command(text)):
+        return verdict("typed", "command", (text, words, False, None))
+    if unsure:
+        return verdict(
+            "skipped", "confidence " + ", ".join(unsure), ("", words, False, None)
+        )
+    if count == 1 and found[0].lower() in LONE_WORDS:
+        return verdict("typed", "lone word listed", (text, words, False, revised))
+    if count == 1:
+        return verdict("held", "one word", ("", words, True, None))
+    if count < MIN_WORDS:
+        return verdict("skipped", "too short", ("", words, False, None))
+    english, why = is_english(whole, identifier, vocabulary)
+    if not english:
+        return verdict("skipped", f"not English, {why}", (None, words, False, None))
+    return verdict("typed", why, (text, words, False, revised))
+
+
+def is_command(text):
+    """Whether the text, said alone, is a command."""
+    return bool(
         SEND.match(text)
         or CLEAR.match(text)
         or (voice and any(c.match(text) for c in PLAYBACK))
-    ):
-        return verdict("typed", "command", (text, words, False))
-    if unsure:
-        return verdict("skipped", "confidence " + ", ".join(unsure), ("", words, False))
-    if count == 1 and found[0].lower() in LONE_WORDS:
-        return verdict("typed", "lone word listed", (text, words, False))
-    if count == 1:
-        return verdict("held", "one word", ("", words, True))
-    if count < MIN_WORDS:
-        return verdict("skipped", "too short", ("", words, False))
-    english, why = is_english(text, identifier, vocabulary)
-    if not english:
-        return verdict("skipped", f"not English, {why}", (None, words, False))
-    return verdict("typed", why, (text, words, False))
+    )
 
 
 def held(words, pauses):
@@ -1773,6 +1979,8 @@ def held(words, pauses):
     return ", ".join(out)
 
 
+# The capture loop's events, in the order heard: ("segment", audio, start,
+# end, ended, pauses, overheard, barged, onset) and ("commit",).
 segments = queue.Queue()
 
 
@@ -1790,17 +1998,32 @@ def worker():
         vocabulary = {line.strip().lower() for line in f}
     utterance = Utterance()
     last_end = None
-    # A lone word's (audio, start, end, keypress token, overheard), held back.
+    # A lone word's (audio, start, end, keypress token, overheard, onset),
+    # held back.
     lone = None
     while True:
-        audio, start, end, ended, pauses, overheard, barged = segments.get()
+        kind, *event = segments.get()
+        if kind == "commit":
+            try:
+                utterance.commit()
+            except Exception as e:
+                log(f"commit failed: {e}")
+                utterance = Utterance()
+            global commits_queued
+            with commits_lock:
+                commits_queued -= 1
+            segments.task_done()
+            continue
+        audio, start, end, ended, pauses, overheard, barged, onset = event
         # The gap tells a turn cut too early, and spoken on at once, from a new one.
         if last_end is not None:
             ended += f", after {(start - last_end) * FRAME / RATE:.1f}s"
         last_end = end
         # A lone word held back goes in front, to be judged with what follows.
         if lone is not None:
-            lone_audio, lone_start, lone_end, lone_keys, lone_overheard = lone
+            lone_audio, lone_start, lone_end, lone_keys, lone_overheard, lone_onset = (
+                lone
+            )
             lone = None
             if start - lone_end <= CONTINUE and (
                 not args.keypresses or keypresses() == lone_keys
@@ -1808,6 +2031,7 @@ def worker():
                 shift = len(lone_audio) * 1000 // RATE
                 pauses = [(at + shift, s, p) for at, s, p in pauses]
                 audio, start = np.concatenate([lone_audio, audio]), lone_start
+                onset = lone_onset
                 overheard = lone_overheard or overheard
                 ended += ", with the held word"
         # Without a verdict, the segment was dropped for another recorder,
@@ -1832,8 +2056,16 @@ def worker():
 
         try:
             try:
-                text, words, hold = judge(
-                    audio, ended, transcribe, listener, identifier, vocabulary, report
+                before = utterance.audio if utterance.joins(start, onset) else None
+                text, words, hold, revised = judge(
+                    audio,
+                    ended,
+                    transcribe,
+                    listener,
+                    identifier,
+                    vocabulary,
+                    report,
+                    before,
                 )
             finally:
                 keep_segment(audio, note)
@@ -1842,7 +2074,7 @@ def worker():
             if barged and voice:
                 said = " ".join(w["text"] for w in words)
                 # Not the user speaking to it: read on. "Slower" and the
-                # like resume it themselves, in talk().
+                # like resume it themselves, in Utterance.add().
                 if text is None or BACKCHANNEL.match(said) or not said.strip():
                     if voice.speaker.resume() and text:
                         text = ""  # a backchannel is not sent
@@ -1856,14 +2088,20 @@ def worker():
                     end,
                     keypresses() if args.keypresses else None,
                     overheard,
+                    onset,
                 )
             elif text is None:
-                utterance = Utterance()
+                # Ends the utterance: what follows starts anew, and what is
+                # open still goes at the commit.
+                utterance.closed = True
             elif text:
-                utterance.add(audio, text, words, start, end, transcribe, overheard)
+                utterance.add(
+                    audio, text, words, start, end, transcribe, overheard, revised
+                )
         except Exception as e:  # keep listening; the next segment retries
             log(f"segment failed: {e}")
-            utterance = Utterance()
+            # What was said before it still goes at the commit.
+            utterance.closed = True
         if barged and voice and lone is None:
             # Typed elsewhere, or dropped: the reading it cut is not wanted.
             # A lone word held is judged with what follows instead.
@@ -1968,6 +2206,7 @@ class Segmenter:
         self.turn = turn
         self.floor = None  # noise floor in dBFS: falls at once, rises slowly
         self.count = 0  # frames fed so far, the clock segments are stamped with
+        self.recent = collections.deque(maxlen=TURN_SECONDS * RATE // FRAME)
         self.reset()
 
     def reset(self):
@@ -1979,14 +2218,25 @@ class Segmenter:
         self.warm = False  # whether the VAD has seen every frame since a reset
         self.overheard = None  # what was heard of a reply playing as it opened
         self.barged = False  # whether it cut the reading off
+        self.joined = False  # whether it opened before the last one's commit
+        self.onset = None  # the frame its speech began on, after the pre-roll
 
     @property
     def idle(self):
         return self.current is None
 
     def feed(self, frame):
+        global commit_at, commits_queued
         self.count += 1
+        self.recent.append(frame)
         if self.idle:
+            # Due before this frame's speech, which then can't put it off:
+            # a segment ended by PAUSE is past it already.
+            if commit_at is not None and self.count >= commit_at:
+                with commits_lock:
+                    commits_queued += 1
+                commit_at = None
+                segments.put(("commit",))
             self.listen(frame)
             return
         self.current.append(frame)
@@ -2001,32 +2251,47 @@ class Segmenter:
                 self.barged = voice.barge_in()
         else:
             self.silence += 1
-        if self.silence == TURN_CHECK and self.speech >= MIN_SPEECH:
+        if self.silence == TURN_CHECK and self.speech >= self.min_speech():
             # On the capture thread: the pipe holds the audio meanwhile.
-            self.done = self.turn(np.concatenate(self.current))
-        if (
-            self.done is not None
-            and self.done >= TURN_DONE
-            and self.silence >= TURN_CHECK + TURN_HOLD
-        ):
+            # Speech that went on within the last one's commit hold is
+            # judged with it, as one turn.
+            heard = self.recent if self.joined else self.current
+            self.done = self.turn(np.concatenate(heard))
+        if self.done is not None and self.done >= TURN_DONE:
             self.end(f"turn {self.done:.2f}")
-        elif self.silence >= PAUSE:
+        elif self.silence >= PAUSE or (
+            # A click in the hold: over, rather than hold the commit to PAUSE.
+            self.joined
+            and self.silence >= TURN_CHECK
+            and self.speech < self.min_speech()
+        ):
             done = "unasked" if self.done is None else f"{self.done:.2f}"
             self.end(f"timeout, turn {done}")
         elif len(self.current) >= MAX_SEGMENT:
             self.end("max segment")
 
+    def min_speech(self):
+        return MIN_JOINED_SPEECH if self.joined else MIN_SPEECH
+
     def end(self, ended):
-        if self.speech >= MIN_SPEECH:
+        global commit_at
+        end = self.count - self.silence
+        # Speech too short to judge (noise) re-arms the commit it put off, or
+        # that would wait on a segment that never comes.
+        if self.speech >= MIN_SPEECH or self.joined:
+            commit_at = end + COMMIT_SILENCE
+        if self.speech >= self.min_speech():
             segments.put(
                 (
+                    "segment",
                     np.concatenate(self.current),
                     self.count - len(self.current),
-                    self.count - self.silence,
+                    end,
                     ended,
                     self.pauses,
                     self.overheard,
                     self.barged,
+                    self.onset,
                 )
             )
         self.reset()
@@ -2034,6 +2299,7 @@ class Segmenter:
 
     def listen(self, frame):
         """Wait for speech, waking the VAD only for sound over the noise floor."""
+        global commit_at
         rms = np.sqrt(np.mean((frame / np.float32(32768)) ** 2))
         level = 20 * np.log10(max(rms, 1e-5))
         self.floor = level if self.floor is None else min(level, self.floor + 0.05)
@@ -2051,7 +2317,13 @@ class Segmenter:
         if self.vad(frame) >= START:
             self.current, self.speech, self.silence = list(self.history), 1, 0
             self.overheard = voice and voice.speaker.hearing()
+            self.onset = self.count
+            # Recording first: replies wait on one or the other throughout.
             emit("recording")
+            self.joined = commit_at is not None
+            if self.joined:
+                log("  speech before the commit: put off")
+                commit_at = None
 
 
 def file_frames(path):
@@ -2105,7 +2377,9 @@ def microphone_frames(segmenter):
             mains, was = on_mains(), mains
             if was and not mains:
                 raise Unplugged
-            time.sleep(IDLE_POLL if segmenter.idle else ACTIVE_POLL)
+            # A commit waits on the clock: read often enough to keep it on time.
+            idle = segmenter.idle and commit_at is None
+            time.sleep(IDLE_POLL if idle else ACTIVE_POLL)
             data = os.read(fd, 1 << 20)
             if not data:
                 raise RuntimeError("pw-record exited")
