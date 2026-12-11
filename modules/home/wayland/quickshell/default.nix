@@ -23,7 +23,8 @@ let
   # What the upgrade dropdown shows, read when it opens and when a run ends
   # under it: the running system's revision and generation, when that
   # generation was made and when the last check finished, and from GitHub the
-  # commit's message and how far main has moved past it. Human-paced, so the
+  # commit's message and how far main has moved past it, with links to the
+  # commit and to its comparison against main. Human-paced, so the
   # unauthenticated rate limit it shares with the upgrade's own check is not
   # at risk. The repo is the one that check compares against
   # (modules/nixos/autoupgrade.nix).
@@ -66,19 +67,18 @@ let
         # beyond it. per_page trims the commit list, not the file list, so
         # far behind main this is a larger download.
         commit=$(curl -sf --max-time 10 "https://api.github.com/repos/$repo/compare/$rev...HEAD?per_page=1" \
-          | jq -c '{message: .base_commit.commit.message, date: .base_commit.commit.committer.date, status, behind: .ahead_by}' \
+          | jq -c '{message: .base_commit.commit.message, date: .base_commit.commit.committer.date, status, behind: .ahead_by, url: .base_commit.html_url, compare: .html_url}' \
           2>/dev/null) || commit=null
       fi
 
       jq -nc \
         --arg rev "$rev" \
-        --arg url "https://github.com/$repo/commit/$rev" \
         --argjson generation "$generation" \
         --argjson switched "$switched" \
         --argjson checked "$checked" \
         --argjson commit "$commit" \
         '{rev: $rev, generation: $generation, switched: $switched, checked: $checked,
-          commit: (if $commit then $commit + {url: $url} else null end)}'
+          commit: $commit}'
     '';
   };
 

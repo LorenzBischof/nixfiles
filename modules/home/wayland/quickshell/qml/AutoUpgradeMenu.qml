@@ -1,10 +1,10 @@
 import QtQuick
 import Quickshell.Services.UPower
 
-// Contents of the auto-upgrade dropdown: where the upgrade stands, what is
-// deployed (the commit, its generation) and when it was last checked, a
-// switch for the timer, and a row that starts an upgrade now instead of at
-// the next timer tick.
+// Contents of the auto-upgrade dropdown: where the upgrade stands and what
+// main has beyond it, what is deployed (the commit, its generation) and when
+// it was last checked, a switch for the timer, and a row that starts an
+// upgrade now instead of at the next timer tick.
 Column {
     id: root
 
@@ -19,9 +19,10 @@ Column {
 
     signal upgradeNow
     signal toggleSchedule
-    signal openCommit(string url)
+    signal openUrl(string url)
 
     readonly property var commit: root.info?.commit ?? null
+    readonly property bool ahead: root.commit?.status === "ahead"
     readonly property string subject: (root.commit?.message ?? "").split("\n")[0]
 
     // Relative times move on while the panel is open. The panel only exists
@@ -51,15 +52,17 @@ Column {
         onTriggered: root.now = Date.now()
     }
 
+    // How far main has moved past the deployed commit: what the next upgrade
+    // would bring in.
     MenuRow {
         width: parent.width
-        interactive: false
+        interactive: root.ahead
 
         icon: root.icon
         text: root.summary
-        // How far main has moved past the deployed commit: what the next
-        // upgrade would bring in.
-        detail: root.commit?.status === "ahead" ? `${root.commit.behind} new` : ""
+        detail: root.ahead ? `${root.commit.behind} new` : ""
+
+        onClicked: root.openUrl(root.commit.compare)
     }
 
     MenuSeparator {
@@ -79,7 +82,7 @@ Column {
         text: (root.info?.rev ?? "").slice(0, 7) || "unknown"
         detail: root.ago(Date.parse(root.commit?.date ?? ""))
 
-        onClicked: root.openCommit(root.commit.url)
+        onClicked: root.openUrl(root.commit.url)
     }
 
     BarText {
