@@ -1,7 +1,7 @@
 """Always-on English dictation: type what the user says in English, drop the rest.
 
 Microphone -> loudness gate -> Silero VAD -> Smart Turn segments -> (worker)
-Parakeet -> the user's voice, close by? -> English? -> voxtype-text -> wtype.
+the user's voice? -> Parakeet, close by? -> English? -> voxtype-text -> wtype.
 
 A segment ends where Smart Turn, asked after TURN_CHECK of silence, says the
 speaker is done (from intonation and pace, not the pause), else after
@@ -16,7 +16,9 @@ A segment is typed only if
   segments) close to the microphone (Brouhaha's C50). Other people's Swiss
   German comes out of Parakeet as fluent English, and they reach the
   microphone louder than the user dictates, so neither text nor loudness
-  tells them apart. With the bar's "voiceProfile" off only C50 decides;
+  tells them apart. Another voice is skipped before Parakeet hears it,
+  unless the live check matched it. With the bar's "voiceProfile" off only
+  C50 decides;
 - Parakeet is sure of it (MIN_TOP, MIN_THIRD), from the per-word confidence
   our patch to voxtype's worker sends;
 - it is English: every word in WORDS, or more than SHORT_WORDS and langid
@@ -414,6 +416,7 @@ class VoiceProbe:
         self.event = threading.Event()
         self.generation = 0
         self.frames = None  # list of frames while checking, None when idle/decided
+        self.matched = None  # the generation that matched, see matched_now()
         self.voiced = 0
         self.next_check = LIVE_CHECK_SPEECH
         self.playback = self.barged = None
@@ -445,6 +448,11 @@ class VoiceProbe:
                 self.voiced += 1
             if self.listener is not None and self.voiced >= self.next_check:
                 self.event.set()
+
+    def matched_now(self):
+        """Whether the open segment matched live."""
+        with self.lock:
+            return self.matched == self.generation
 
     def stop(self):
         with self.lock:
@@ -532,8 +540,10 @@ class VoiceProbe:
                 return True
             profile_match = matched and use_profile and self.profile_enabled()
             if matched and (not use_profile or profile_match):
-                if profile_match and self.playback is not None:
-                    self.barged = self.speaker.hold(self.playback)
+                if profile_match:
+                    self.matched = gen
+                    if self.playback is not None:
+                        self.barged = self.speaker.hold(self.playback)
                 self.finish_live()
                 log(f"  live voice: matched at {speech_s:.2f}s ({summary})")
             elif voiced_count >= LIVE_DECIDE_SPEECH:
@@ -751,12 +761,17 @@ class Listener:
         ) + f"C50 {c50:.0f}"
         return c50 >= MIN_C50, summary
 
-    def __call__(self, audio):
+    def similar(self, audio):
+        """Cosine to the profile alone, TitaNet without Brouhaha."""
+        with self.lock:
+            return float(self.voice(audio) @ self.profile)
+
+    def __call__(self, audio, similar=None):
+        """(similar, c50); `similar` given is taken as it is, not computed again."""
         # The two at once: each takes up to Parakeet's time on a long segment.
         with self.lock:
             c50 = self.pool.submit(self.c50, audio)
-            similar = None
-            if self.profile is not None:
+            if similar is None and self.profile is not None:
                 similar = float(self.voice(audio) @ self.profile)
             return similar, c50.result()
 
@@ -2120,6 +2135,7 @@ def is_english(text, identifier, vocabulary):
     return english, f"{lang} {confidence:.2f}, {unknown} unknown words"
 
 
+
 def judge(
     audio,
     ended,
@@ -2131,6 +2147,7 @@ def judge(
     before=None,
     unfinished=False,
     on_voice=None,
+    live=False,
 ):
     """The segment's text and words, whether it is a lone word to hold, and,
     for a segment that continues an utterance, the text and words of the
@@ -2144,17 +2161,38 @@ def judge(
 
     `unfinished`: Smart Turn said the speaker isn't done. Text too short,
     unsure or not English yet is then held like a lone word, and judged with
-    what follows, as one segment held through the pause was."""
+    what follows, as one segment held through the pause was.
+
+    `live`: the live voice check matched the segment, so it is most likely
+    the user's and Parakeet starts at once, as before the voice gate."""
     seconds = len(audio) / RATE
     if not args.file and (app := other_recorder()):
         log(f"{seconds:.1f}s: dropped, {app} is recording")
         return None, [], False, None
     started = time.monotonic()
+    # Another voice is skipped whatever it says, so it is told before
+    # Parakeet: it would keep the worker, and the user's next segment
+    # queued behind it, busy for the whole segment. A segment the live
+    # check matched skips the gate, which would only add TitaNet's time.
+    # Replayed on the vps (2026-12-11, 286 s of four others' speech with the
+    # user's in its pauses): the same verdicts, Parakeet on 40 s of audio
+    # rather than 222 s, and 30% less CPU.
+    similar = None
+    if listener.profile is not None and settings["voiceProfile"] and not live:
+        similar = listener.similar(audio)
+        if similar < MIN_VOICE:
+            why = f"voice profile {similar:.2f}"
+            log(
+                f"{seconds:.1f}s {ended} -> {time.monotonic() - started:.2f}s"
+                f" not transcribed, skipped, {why}"
+            )
+            report("skipped", why, "", f"voice {similar:.2f}")
+            return None, [], False, None
     # Who spoke is told while Parakeet transcribes, in its own process.
     # Its reply is read even if that fails, or the next segment would get it.
     transcribe.send(audio if before is None else np.concatenate([before, audio]))
     try:
-        similar, c50 = listener(audio)
+        similar, c50 = listener(audio, similar)
         if on_voice is not None:
             on_voice(similar, c50)
     finally:
@@ -2174,6 +2212,7 @@ def judge(
             vocabulary,
             report,
             unfinished=unfinished,
+            live=True,  # the voice gate passed already, if it ran
         )
         appended = failed and text and not is_command(text)
         return text, words, hold, ("", []) if appended else None
@@ -2271,8 +2310,9 @@ def held(words, pauses):
 
 
 # The capture loop's events, in the order heard: ("segment", audio, start,
-# end, joined, unfinished, ended, pauses, probe_generation, barged) and
-# ("commit",). `joined`: its speech began before the last one's commit.
+# end, joined, unfinished, ended, pauses, probe_generation, barged, live) and
+# ("commit",). `joined`: its speech began before the last one's commit;
+# `live`: the live voice check matched it to the profile while it was open.
 segments = queue.Queue()
 
 
@@ -2293,7 +2333,7 @@ def worker(probe):
     utterance = Utterance()
     last_end = None
     # A lone word's, or unfinished text's, (audio, start, end, joined,
-    # unfinished, keypress token), held back.
+    # unfinished, keypress token, live), held back.
     lone = None
     while True:
         kind, *event = segments.get()
@@ -2326,6 +2366,7 @@ def worker(probe):
             pauses,
             probe_generation,
             barged,
+            live,
         ) = event
         # The gap tells a turn cut too early, and spoken on at once, from a new one.
         if last_end is not None:
@@ -2341,6 +2382,7 @@ def worker(probe):
                 lone_joined,
                 lone_unfinished,
                 lone_keys,
+                lone_live,
             ) = lone
             lone = None
             # Unfinished text, only before its commit (it is dropped then):
@@ -2354,6 +2396,7 @@ def worker(probe):
                 audio, start = np.concatenate([lone_audio, audio]), lone_start
                 joined = lone_joined
                 unfinished = unfinished or lone_unfinished
+                live = lone_live or live
                 ended += ", with the held text"
         # Without a verdict, the segment was dropped for another recorder,
         # had no text, or failed.
@@ -2403,6 +2446,7 @@ def worker(probe):
                     report,
                     before,
                     unfinished,
+                    live=live,
                     on_voice=confirm,
                 )
             finally:
@@ -2429,6 +2473,7 @@ def worker(probe):
                     # A lone word waits as long as ever (CONTINUE).
                     unfinished and len(words) > 1,
                     keypresses() if args.keypresses else None,
+                    live,
                 )
             elif text is None:
                 # Ends the utterance: what follows starts anew, and what is
@@ -2645,6 +2690,7 @@ class Segmenter:
                     self.pauses,
                     probe_generation,
                     barged,
+                    self.probe is not None and self.probe.matched_now(),
                 )
             )
         self.reset()
