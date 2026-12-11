@@ -1,0 +1,504 @@
+"""Playback tests with simulated inference and a PipeWire volume backend."""
+
+import importlib.util
+import subprocess
+import sys
+import threading
+import unittest
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+SCRIPT = Path(__file__).resolve().parents[1] / "modules/home/ai/auto-dictate.py"
+spec = importlib.util.spec_from_file_location("auto_dictate", SCRIPT)
+dictate = importlib.util.module_from_spec(spec)
+models = {
+    name: ModuleType(name)
+    for name in ("langid", "langid.langid", "onnxruntime", "sherpa_onnx")
+}
+with (
+    patch.dict(sys.modules, models),
+    patch.object(sys, "argv", [str(SCRIPT)] + [""] * 9),
+):
+    spec.loader.exec_module(dictate)
+
+
+class PlaybackTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = dictate.SWITCHES.copy()
+        for name, value in (
+            ("settings", self.settings),
+            ("recording", False),
+            ("speaking", False),
+            ("commit_at", None),
+            ("commits_queued", 0),
+            ("segments", dictate.queue.Queue()),
+            ("state", "listening"),
+            ("notify", Mock()),
+            ("notify_segment", Mock()),
+        ):
+            context = patch.object(dictate, name, value)
+            context.start()
+            self.addCleanup(context.stop)
+        with patch.object(threading.Thread, "start"):
+            self.speaker = dictate.Speaker(".")
+            self.probe = dictate.VoiceProbe(self.speaker)
+        self.player = self.speaker.player = Mock()
+        self.speaker.player_name = "test-stream"
+        clock = patch.object(dictate.time, "monotonic", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.speaker.started = 0
+        self.speaker.played = [("This is a reply.", "reply-1", 5)]
+        self.now = 2
+        self.frame = np.full(dictate.FRAME, 2000, dtype="int16")
+        self.listener = dictate.Listener.__new__(dictate.Listener)
+        self.listener.lock = threading.Lock()
+        self.listener.profile = np.array([1.0])
+        self.listener.voice = Mock(return_value=np.array([0.8]))
+        self.listener.c50 = Mock(return_value=20)
+        self.probe.attach(self.listener)
+
+    def speak(self, frames):
+        self.probe.start([self.frame])
+        for _ in range(frames - 1):
+            self.probe.push(self.frame, True)
+
+    def test_vad_ducks_playback_and_segment_end_restores_it(self):
+        voice = dictate.Voice.__new__(dictate.Voice)
+        voice.speaker = self.speaker
+        vad = Mock(side_effect=lambda frame: float(frame.any()))
+        segmenter = dictate.Segmenter(vad, Mock(return_value=1), self.probe)
+        silence = self.frame * 0
+        with patch.object(dictate, "voice", voice):
+            segmenter.feed(silence)
+            segmenter.feed(self.frame)
+            self.assertEqual(
+                self.speaker.ducking.target, self.speaker.current_playback()
+            )
+            for _ in range(dictate.frames(0.8)):
+                segmenter.feed(self.frame)
+            for _ in range(dictate.TURN_CHECK):
+                segmenter.feed(silence)
+        self.player.kill.assert_not_called()
+        self.assertIsNone(self.speaker.ducking.target)
+        self.assertEqual(dictate.segments.get_nowait()[0], "segment")
+        for _ in range(dictate.COMMIT_SILENCE):
+            segmenter.feed(silence)
+        self.assertEqual(dictate.segments.get_nowait(), ("commit",))
+
+    def test_match_holds_playback_before_notification_returns(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def blocked_notification(*args, **kwargs):
+            entered.set()
+            release.wait(2)
+
+        dictate.notify_segment.side_effect = blocked_notification
+        self.speak(dictate.LIVE_CHECK_SPEECH)
+        self.probe.check_once()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.player.kill.assert_called_once()
+            self.assertIsNone(self.speaker.ducking.target)
+            dictate.notify_segment.assert_called_once_with(
+                "Voice matched your profile", silent=True
+            )
+            _, held = self.probe.stop()
+            self.assertIsNotNone(held)
+            self.assertTrue(self.speaker.resume(held))
+            self.assertEqual(
+                self.speaker.queue.get_nowait()[1:], ("This is a reply.", "reply-1")
+            )
+        finally:
+            release.set()
+
+    def test_other_voice_and_c50_only_keep_playback(self):
+        self.listener.voice.return_value = np.array([0.1])
+        self.speak(dictate.LIVE_DECIDE_SPEECH)
+        self.probe.check_once()
+        self.assertIsNone(self.speaker.ducking.target)
+        self.listener.c50.assert_not_called()
+        for disable_profile in (False, True):
+            with self.subTest(disable_profile=disable_profile):
+                self.listener.profile = np.array([1.0]) if disable_profile else None
+                self.settings["voiceProfile"] = not disable_profile
+                self.speak(dictate.LIVE_ECHO_SPEECH)
+                self.assertIsNone(self.speaker.ducking.target)
+                self.probe.check_once()
+                generation, held = self.probe.stop()
+                self.assertIsNone(held)
+                similar = 0.8 if disable_profile else None
+                self.assertIsNone(self.probe.confirm(generation, similar, 20))
+        self.player.kill.assert_not_called()
+        dictate.notify_segment.assert_not_called()
+
+    def test_probe_error_clears_ducking(self):
+        self.listener.voice.side_effect = RuntimeError("inference error")
+        self.speak(dictate.LIVE_CHECK_SPEECH)
+        self.probe.check_once()
+        self.assertIsNone(self.speaker.ducking.target)
+        self.player.kill.assert_not_called()
+
+    def test_live_match_after_segment_end_is_stale(self):
+        def finish_segment(audio):
+            self.probe.stop()
+            return np.array([0.8])
+
+        self.listener.voice.side_effect = finish_segment
+        self.speak(dictate.LIVE_CHECK_SPEECH)
+        self.probe.check_once()
+        self.player.kill.assert_not_called()
+        dictate.notify_segment.assert_not_called()
+
+    def test_live_match_after_disable_is_ignored(self):
+        def disable_profile(audio):
+            self.settings["voiceProfile"] = False
+            return np.array([0.8])
+
+        self.listener.voice.side_effect = disable_profile
+        self.speak(dictate.LIVE_CHECK_SPEECH)
+        self.probe.check_once()
+        self.player.kill.assert_not_called()
+        dictate.notify_segment.assert_not_called()
+
+    def test_new_reply_on_same_pipe_rejects_live_and_completed_matches(self):
+        self.speaker.played.append(("Here is another reply.", "reply-2", 5))
+
+        def next_reply(audio):
+            self.now = 6
+            return np.array([0.8])
+
+        self.listener.voice.side_effect = next_reply
+        self.speak(dictate.LIVE_CHECK_SPEECH)
+        with patch.object(threading.Thread, "start"):
+            self.probe.check_once()
+        generation, held = self.probe.stop()
+        self.assertIsNone(held)
+        self.assertIsNone(self.probe.confirm(generation, 0.8, 20))
+        self.player.kill.assert_not_called()
+
+    def test_completed_match_only_for_latest_segment_and_current_reply(self):
+        self.speak(dictate.MIN_JOINED_SPEECH)
+        previous, _ = self.probe.stop()
+        self.speak(dictate.MIN_JOINED_SPEECH)
+        generation, _ = self.probe.stop()
+        self.assertIsNone(self.probe.confirm(previous, 0.8, 20))
+        self.assertIsNone(self.probe.confirm(generation, 0.8, 2))
+        self.player.kill.assert_not_called()
+        transcribe = Mock()
+
+        def result():
+            self.player.kill.assert_called_once()
+            return "Keep working.", []
+
+        transcribe.receive.side_effect = result
+        with patch.object(dictate, "other_recorder", return_value=None):
+            text, *_ = dictate.judge(
+                self.frame,
+                "turn",
+                transcribe,
+                Mock(return_value=(0.8, 20)),
+                Mock(),
+                {"keep", "working"},
+                Mock(),
+                on_voice=lambda similar, c50: self.probe.confirm(
+                    generation, similar, c50
+                ),
+            )
+        self.assertEqual(text, "Keep working.")
+
+    def run_worker(self, *events, judge=None, listener=None):
+        """Run the segment worker over the events, with the given judge()."""
+        voice = dictate.Voice.__new__(dictate.Voice)
+        voice.speaker = self.speaker
+        listener = listener or Mock(return_value=(0.8, 20))
+        listener.profile = self.listener.profile
+        segments = Mock()
+        segments.get.side_effect = [*events, StopIteration]
+        words = Path(self.id()).with_suffix(".words")
+        self.addCleanup(words.unlink, missing_ok=True)
+        words.write_text("")
+        with (
+            patch.object(dictate, "voice", voice),
+            patch.object(dictate, "segments", segments),
+            patch.object(dictate, "Parakeet", Mock()),
+            patch.object(dictate, "Listener", Mock(return_value=listener)),
+            patch.object(dictate, "langid", Mock()),
+            patch.object(dictate, "keep_segment", Mock()),
+            patch.object(dictate.args, "words", str(words)),
+            patch.object(dictate.args, "keypresses", None),
+            patch.object(dictate, "judge", side_effect=judge),
+            self.assertRaises(StopIteration),
+        ):
+            dictate.worker(self.probe)
+        return listener
+
+    def segment(self, audio, start, generation=None):
+        end = start + len(audio) // dictate.FRAME
+        return (
+            "segment",
+            audio,
+            start,
+            end,
+            False,
+            False,
+            "turn",
+            [],
+            generation,
+            None,
+        )
+
+    def test_transcription_error_after_completed_match_resumes_reply(self):
+        self.speak(dictate.MIN_JOINED_SPEECH)
+        generation, _ = self.probe.stop()
+
+        def judge(audio, *args, on_voice=None, **kwargs):
+            on_voice(0.8, 20)
+            self.player.kill.assert_called_once()
+            raise ValueError("malformed reply")
+
+        self.run_worker(self.segment(self.frame, 0, generation), judge=judge)
+        self.assertEqual(
+            self.speaker.queue.get_nowait()[1:], ("This is a reply.", "reply-1")
+        )
+
+    def test_matched_speech_that_is_not_sent_resumes_reply(self):
+        words = [{"text": "Chasch"}, {"text": "mer"}, {"text": "hälfe"}]
+        for case, verdict in (
+            ("not English", (None, words, False, None)),
+            ("unfinished, held", ("", words, True, None)),
+            ("unsure", ("", words, False, None)),
+        ):
+            with self.subTest(case):
+                self.player.kill.reset_mock()
+                self.speaker.player = self.player
+                self.speaker.player_name = "test-stream"
+                self.speaker.started = 0
+                self.speaker.played = [("This is a reply.", "reply-1", 5)]
+                self.probe.attach(self.listener)
+                self.speaker.queue = dictate.queue.Queue()
+                self.speak(dictate.LIVE_CHECK_SPEECH)
+                self.probe.check_once()
+                self.player.kill.assert_called_once()
+                generation, barged = self.probe.stop()
+                event = list(self.segment(self.frame, 0, generation))
+                event[-1] = barged
+                self.run_worker(tuple(event), judge=lambda *a, **k: verdict)
+                self.assertEqual(
+                    self.speaker.queue.get_nowait()[1:],
+                    ("This is a reply.", "reply-1"),
+                )
+                self.assertIsNone(self.speaker.held)
+
+    def test_onset_after_held_lone_word_can_hold_reply(self):
+        onset = np.concatenate([self.frame] * 2)
+        verdicts = iter([("", [{"text": "so"}], True, None), ("", [], False, None)])
+
+        def judge(audio, *args, on_voice=None, **kwargs):
+            on_voice(0.1, 20)  # the lone word drags the joined score down
+            return next(verdicts)
+
+        self.speak(dictate.MIN_JOINED_SPEECH)
+        generation, _ = self.probe.stop()
+        lone = self.segment(self.frame, 0)
+        listener = self.run_worker(
+            lone, self.segment(onset, 2, generation), judge=judge
+        )
+        self.player.kill.assert_called_once()
+        np.testing.assert_array_equal(listener.call_args.args[0], onset)
+
+    def test_failed_onset_check_keeps_the_transcription(self):
+        judged = []
+
+        def judge(audio, *args, on_voice=None, **kwargs):
+            on_voice(0.1, 20)
+            judged.append(audio)
+            return (
+                ("", [{"text": "so"}], True, None)
+                if len(judged) == 1
+                else (
+                    "",
+                    [],
+                    False,
+                    None,
+                )
+            )
+
+        self.speak(dictate.MIN_JOINED_SPEECH)
+        generation, _ = self.probe.stop()
+        listener = Mock(side_effect=RuntimeError("inference error"))
+        listener.profile = self.listener.profile
+        self.run_worker(
+            self.segment(self.frame, 0),
+            self.segment(self.frame, 2, generation),
+            judge=judge,
+            listener=listener,
+        )
+        self.assertEqual(len(judged), 2)
+        self.player.kill.assert_not_called()
+
+    def test_pace_command_restarts_sentence_without_profile(self):
+        self.settings["voiceProfile"] = False
+        voice = dictate.Voice.__new__(dictate.Voice)
+        voice.speaker = self.speaker
+        pace = Path(self.id()).with_suffix(".pace")
+        self.addCleanup(pace.unlink, missing_ok=True)
+        self.speaker.pace = 1.0
+        with patch.object(dictate, "PACE_FILE", pace):
+            self.assertTrue(voice.playback("slower"))
+        self.player.kill.assert_called_once()
+        self.assertEqual(
+            self.speaker.queue.get_nowait()[1:], ("This is a reply.", "reply-1")
+        )
+        self.assertIsNone(self.speaker.held)
+
+    def test_coordinator_message_without_match_and_manual_stop(self):
+        voice = dictate.Voice.__new__(dictate.Voice)
+        voice.speaker = self.speaker
+        voice.fresh = set()
+        voice.send = Mock()
+        utterance = dictate.Utterance()
+        with (
+            patch.object(dictate, "voice", voice),
+            patch.object(dictate.args, "file", "test.wav"),
+            patch.object(dictate.args, "coordinator_thread", "thread"),
+            patch.object(dictate, "clean", side_effect=lambda text: text),
+        ):
+            utterance.add(self.frame, "Keep working.", [], 0, 1, Mock())
+            utterance.commit()
+        voice.send.assert_called_once()
+        self.player.kill.assert_not_called()
+        self.settings["voiceProfile"] = False
+        self.assertTrue(voice.playback("stop"))
+        self.player.kill.assert_called_once()
+
+
+class DuckVolumeTests(unittest.TestCase):
+    def test_restores_exact_gain_on_end_disable_error_and_player_change(self):
+        first, second = ("first", 0, 1), ("second", 1, 2)
+        for reason in ("end", "disable", "error", "player change"):
+            with self.subTest(reason=reason):
+                settings = dictate.SWITCHES.copy()
+                gains = {"first": 0.65, "second": 1.1, "sink": 0.7}
+                current = Mock(return_value=first)
+                with patch.object(threading.Thread, "start"):
+                    ducking = dictate.StreamDucking(current)
+
+                def set_gain(name, value):
+                    gains[name] = value
+                    if reason == "error" and value == 0.65 * dictate.DUCK_GAIN:
+                        raise TimeoutError("failed after applying gain")
+
+                def finish(_):
+                    self.assertAlmostEqual(gains["first"], 0.65 * dictate.DUCK_GAIN)
+                    if reason == "end":
+                        ducking.set_target(None)
+                    elif reason == "disable":
+                        settings["voiceProfile"] = False
+                    elif reason == "player change":
+                        ducking.set_target(second)
+                        current.return_value = second
+
+                ducking.set_target(first)
+                ducking.event = Mock()
+
+                def wait(timeout):
+                    if ducking.event.wait.call_count == 1:
+                        finish(timeout)
+                    else:
+                        raise StopIteration
+
+                ducking.event.wait.side_effect = wait
+                with (
+                    patch.object(dictate, "settings", settings),
+                    patch.object(ducking, "gain", side_effect=gains.get),
+                    patch.object(ducking, "set_gain", side_effect=set_gain),
+                    self.assertRaises(StopIteration),
+                ):
+                    ducking.run()
+                self.assertAlmostEqual(gains["first"], 0.65)
+                expected = 1.1 * dictate.DUCK_GAIN if reason == "player change" else 1.1
+                self.assertAlmostEqual(gains["second"], expected)
+                self.assertAlmostEqual(gains["sink"], 0.7)
+
+    def test_retries_a_failed_gain_lookup_while_target_is_current(self):
+        target = ("first", 0, 1)
+        gains = {"first": 0.65}
+        with patch.object(threading.Thread, "start"):
+            ducking = dictate.StreamDucking(Mock(return_value=target))
+        ducking.set_target(target)
+        ducking.event = Mock()
+        lookups = [subprocess.TimeoutExpired("pw-dump", 0.25), None]
+        now = [0.0]
+
+        def gain(name):
+            if lookups:
+                result = lookups.pop(0)
+                if isinstance(result, Exception):
+                    raise result
+            return gains[name]
+
+        def wait(timeout):
+            now[0] += 1
+            if now[0] > 3:
+                raise StopIteration
+
+        def set_gain(name, value):
+            gains[name] = value
+
+        ducking.event.wait.side_effect = wait
+        with (
+            patch.object(dictate, "settings", dictate.SWITCHES.copy()),
+            patch.object(dictate.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(ducking, "gain", side_effect=gain),
+            patch.object(ducking, "set_gain", side_effect=set_gain),
+            self.assertRaises(StopIteration),
+        ):
+            ducking.run()
+        self.assertAlmostEqual(gains["first"], 0.65 * dictate.DUCK_GAIN)
+
+    def test_each_target_gets_its_own_retries(self):
+        first, second = ("first", 0, 1), ("second", 1, 2)
+        gains = {"second": 1.0}
+        current = Mock(return_value=first)
+        with patch.object(threading.Thread, "start"):
+            ducking = dictate.StreamDucking(current)
+        ducking.set_target(first)
+        ducking.event = Mock()
+        calls = {"first": 0, "second": 0}
+        now = [0.0]
+
+        def gain(name):
+            calls[name] += 1
+            if name == "first" or calls["second"] == 1:
+                raise subprocess.TimeoutExpired("pw-dump", 0.25)
+            return gains[name]
+
+        def wait(timeout):
+            now[0] += 1
+            if calls["first"] == dictate.DUCK_TRIES - 1:
+                ducking.target = second
+                current.return_value = second
+            if now[0] > 20:
+                raise StopIteration
+
+        def set_gain(name, value):
+            gains[name] = value
+
+        ducking.event.wait.side_effect = wait
+        with (
+            patch.object(dictate, "settings", dictate.SWITCHES.copy()),
+            patch.object(dictate.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(ducking, "gain", side_effect=gain),
+            patch.object(ducking, "set_gain", side_effect=set_gain),
+            self.assertRaises(StopIteration),
+        ):
+            ducking.run()
+        self.assertAlmostEqual(gains["second"], dictate.DUCK_GAIN)
+
+
+if __name__ == "__main__":
+    unittest.main()
