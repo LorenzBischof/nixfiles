@@ -3,6 +3,7 @@
   lib,
   pkgs,
   inputs,
+  secrets,
   ...
 }:
 let
@@ -16,6 +17,7 @@ let
   # it the agent's.
   xDisplay = "127.0.0.1:99";
   xAuthority = "/run/user/${toString uid}/xvfb.auth";
+  notesPath = "/home/${user}/${config.my.programs.agents.basicMemory.notesDir}";
 
   # Answers cookie banners in the agents' browser: see there.
   autoconsent = pkgs.callPackage ../../packages/autoconsent.nix { };
@@ -381,5 +383,19 @@ in
     "L+ /home/${user}/.config/git/config - - - - ${gitConfig}"
     "L+ /home/${user}/CLAUDE.md - - - - ${./agent-instructions.md}"
     "L+ /home/${user}/.codex/AGENTS.md - - - - ${./agent-instructions.md}"
+    # gitwatch-basic-memory can't start without it, and Basic Memory only
+    # creates it on first use.
+    "d ${notesPath} 0755 ${user} ${config.users.users.${user}.group} -"
   ];
+
+  # The graph is the only copy of the agents' notes, so every change becomes a
+  # commit pushed to a private repo - see git-backup.nix. Its SQLite index lives
+  # outside it (stateDir) and is rebuilt from the notes, so nothing needs
+  # ignoring.
+  my.services.gitBackup.basic-memory = {
+    inherit user;
+    path = notesPath;
+    remote = secrets.basic-memory-git-remote;
+    deployKey = config.age.secrets.basic-memory-deploy-key.path;
+  };
 }
