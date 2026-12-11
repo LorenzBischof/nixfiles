@@ -110,6 +110,13 @@ let
     builtins.toJSON (config.programs.voxtype.settings.text.replacements or { })
   );
 
+  dictationCaret = pkgs.writeShellScript "dictation-caret" ''
+    exec ${lib.getExe (pkgs.callPackage ../../../packages/dictation-caret { })} \
+      --color ${lib.escapeShellArg config.my.theme.palette.base08} \
+      --bg ${lib.escapeShellArg config.my.theme.palette.base00} \
+      "$@"
+  '';
+
   # Always-on English dictation, the auto-dictate user unit the bar toggles;
   # see auto-dictate.py. Silero's ONNX model comes out of the source rather
   # than the Python package, which would pull in 2.8 GB of torch.
@@ -156,6 +163,8 @@ let
       "${config.programs.voxtype.package}/bin/voxtype-text"
       "--add-flags"
       "${config.xdg.configFile."voxtype/config.toml".source}"
+      "--add-flags"
+      "--caret-indicator=${dictationCaret}"
     ]
     ++ lib.optionals osConfig.my.services.keypress-activity.enable [
       "--add-flags"

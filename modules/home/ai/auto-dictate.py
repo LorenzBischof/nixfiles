@@ -186,6 +186,16 @@ ECHO_SECONDS = 6  # Brouhaha's training window; shorter audio is tiled up to it
 # Threads for each, run at once while Parakeet transcribes on the GPU: 4 was
 # fastest on battery (2026-12-09), the echo of a 1.3 s segment in 21 ms.
 CHECK_THREADS = 4
+# Live voice check while a segment is open, for the caret indicator and early
+# rejection of other voices. Measured leave-one-out on 196 labelled user
+# segments (2026-12-11), keeping PREROLL in front (which holds the acoustic
+# onset of the first syllable): at 0.4 s after VAD onset 95.9% already pass
+# MIN_VOICE (vs 68.4% without preroll), 99.5% by 1.0 s, and 100% (164/164,
+# min 0.48) by 2.0 s. TitaNet runs before Brouhaha because it is 2.6x-16x
+# cheaper on short audio (Brouhaha always tiles to ECHO_SECONDS = 6 s), so
+# other voices short-circuit without running Brouhaha at all.
+LIVE_CHECK_SPEECH = frames(0.4)
+LIVE_DECIDE_SPEECH = 5 * LIVE_CHECK_SPEECH  # ~1.92 s: 5 evenly spaced checks
 
 KEEP_DAYS = 14  # kept segments older than this are deleted
 
@@ -281,6 +291,9 @@ p.add_argument(
     "--coordinator-thread", help="with --file: T3 thread to send each segment to"
 )
 p.add_argument("--settings", help="JSON file of the bar's switches")
+p.add_argument(
+    "--caret-indicator", help="Wayland input-method popup helper driven on stdin"
+)
 args = p.parse_args()
 if args.keypresses:
     CONTINUE = CONTINUE_WATCHED
@@ -381,6 +394,166 @@ def set_speaking(on):
         speaking = on
     if state is not None:  # not before the microphone is open
         emit()
+
+
+class CaretIndicator:
+    """Drives the Wayland dictation-caret helper over stdin ("on" / "off").
+
+    Started when live capture opens and closed when it exits, so the seat's
+    single input-method slot is only held while auto-dictate is running. A
+    missing or failed helper is logged once and ignored: dictation still works.
+    """
+
+    def __init__(self, binary):
+        self.binary = binary
+        self.proc = None
+        self.on = False
+        self.lock = threading.Lock()
+
+    def start(self):
+        with self.lock:
+            if not self.binary or self.proc is not None:
+                return
+            try:
+                self.proc = subprocess.Popen([self.binary], stdin=subprocess.PIPE)
+            except OSError as e:
+                log(f"caret indicator did not start: {e}")
+
+    def set(self, on):
+        reap = None
+        with self.lock:
+            if on == self.on or self.proc is None:
+                return
+            try:
+                self.proc.stdin.write(b"on\n" if on else b"off\n")
+                self.proc.stdin.flush()
+                self.on = on
+            except (BrokenPipeError, OSError, ValueError) as e:
+                log(f"caret indicator stopped: {e}")
+                reap, self.proc, self.on = self.proc, None, False
+        if reap is not None:
+            self._reap(reap)
+
+    def close(self):
+        with self.lock:
+            proc, self.proc, self.on = self.proc, None, False
+        if proc is not None:
+            self._reap(proc)
+
+    @staticmethod
+    def _reap(proc):
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.SubprocessError:
+            proc.kill()
+            proc.wait()
+
+
+class VoiceProbe:
+    """Checks an open segment's voice while it is still being spoken.
+
+    Checks every LIVE_CHECK_SPEECH of voiced speech up to LIVE_DECIDE_SPEECH,
+    stopping once accepted (shows the caret indicator) or rejected (sets
+    `rejected` to the score summary so Smart Turn and Parakeet can be skipped).
+    """
+
+    def __init__(self, caret):
+        self.caret = caret
+        self.listener = None
+        self.lock = threading.Lock()
+        self.event = threading.Event()
+        self.generation = 0
+        self.frames = None  # list of frames while checking, None when idle/decided
+        self.voiced = 0
+        self.next_check = LIVE_CHECK_SPEECH
+        self.rejected = None  # score summary when live-rejected, else None
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def attach(self, listener):
+        with self.lock:
+            self.listener = listener
+            if self.frames is not None and self.voiced >= self.next_check:
+                self.event.set()
+
+    def start(self, initial_frames):
+        with self.lock:
+            self.generation += 1
+            self.frames = list(initial_frames)
+            self.voiced = 1
+            self.next_check = LIVE_CHECK_SPEECH
+            self.rejected = None
+            self.caret.set(False)
+
+    def push(self, frame, is_voiced):
+        with self.lock:
+            if self.frames is None:
+                return
+            self.frames.append(frame)
+            if is_voiced:
+                self.voiced += 1
+            if self.listener is not None and self.voiced >= self.next_check:
+                self.event.set()
+
+    def stop(self):
+        with self.lock:
+            self.generation += 1
+            self.frames = None
+            self.voiced = 0
+            self.next_check = LIVE_CHECK_SPEECH
+            self.rejected = None
+            self.caret.set(False)
+
+    def check_once(self):
+        """Run one pending live check if eligible."""
+        with self.lock:
+            if (
+                self.frames is None
+                or self.listener is None
+                or self.voiced < self.next_check
+            ):
+                return False
+            gen = self.generation
+            voiced_count = self.voiced
+            self.next_check = (
+                sys.maxsize
+                if voiced_count >= LIVE_DECIDE_SPEECH
+                else min(voiced_count + LIVE_CHECK_SPEECH, LIVE_DECIDE_SPEECH)
+            )
+            audio = np.concatenate(self.frames)
+            listener = self.listener
+        try:
+            matched, summary = listener.check(audio)
+        except Exception as e:
+            log(f"  live voice check failed: {e}")
+            return False
+        speech_s = voiced_count * FRAME / RATE
+        with self.lock:
+            if self.frames is None or gen != self.generation:
+                return True
+            if matched:
+                self.frames = None
+                self.caret.set(True)
+                log(f"  live voice: matched at {speech_s:.2f}s ({summary})")
+            elif voiced_count >= LIVE_DECIDE_SPEECH:
+                self.frames = None
+                self.rejected = summary
+                log(f"  live voice: rejected at {speech_s:.2f}s ({summary})")
+        return True
+
+    def run(self):
+        while True:
+            self.event.wait()
+            self.event.clear()
+            while self.check_once():
+                pass
+
+
+caret = CaretIndicator(args.caret_indicator)
+voice_probe = VoiceProbe(caret)
 
 
 def on_mains():
@@ -527,6 +700,7 @@ class Listener:
             args.echo, options, providers=["CPUExecutionProvider"]
         )
         self.pool = concurrent.futures.ThreadPoolExecutor(1)
+        self.lock = threading.Lock()
         self.profile = None
         if not args.profile:
             return
@@ -562,13 +736,30 @@ class Listener:
             speech = frames[:, 0] >= np.percentile(frames[:, 0], 70)
         return float(np.median(frames[speech, 2]))
 
+    def check(self, audio):
+        """Quick live check returning (matched, score_summary); runs TitaNet
+        first so other voices skip Brouhaha."""
+        use_profile = settings["voiceProfile"] and self.profile is not None
+        with self.lock:
+            similar = None
+            if use_profile:
+                similar = float(self.voice(audio) @ self.profile)
+                if similar < MIN_VOICE:
+                    return False, f"voice {similar:.2f}"
+            c50 = self.c50(audio)
+        summary = (
+            "" if similar is None else f"voice {similar:.2f} "
+        ) + f"C50 {c50:.0f}"
+        return c50 >= MIN_C50, summary
+
     def __call__(self, audio):
         # The two at once: each takes up to Parakeet's time on a long segment.
-        c50 = self.pool.submit(self.c50, audio)
-        similar = None
-        if self.profile is not None:
-            similar = float(self.voice(audio) @ self.profile)
-        return similar, c50.result()
+        with self.lock:
+            c50 = self.pool.submit(self.c50, audio)
+            similar = None
+            if self.profile is not None:
+                similar = float(self.voice(audio) @ self.profile)
+            return similar, c50.result()
 
 
 def sway_nodes():
@@ -2029,6 +2220,8 @@ def worker():
     transcribe = Parakeet()
     transcribe.start()
     listener = Listener()
+    if not args.file:
+        voice_probe.attach(listener)
     identifier = langid.langid.LanguageIdentifier.from_modelstring(
         langid.langid.model, norm_probs=True
     )
@@ -2059,6 +2252,11 @@ def worker():
             global commits_queued
             with commits_lock:
                 commits_queued -= 1
+            segments.task_done()
+            continue
+        if kind == "rejected":
+            lone = None
+            utterance.closed = True
             segments.task_done()
             continue
         (
@@ -2311,17 +2509,27 @@ class Segmenter:
             self.listen(frame)
             return
         self.current.append(frame)
-        if self.vad(frame) >= STOP:
+        voiced = self.vad(frame) >= STOP
+        if voiced:
             if self.done is not None:  # a pause Smart Turn held, for the log
                 at = (len(self.current) - 1 - self.silence) * FRAME * 1000 // RATE
                 self.pauses.append((at, self.silence * FRAME / RATE, self.done))
             self.speech += 1
             self.silence = 0
             self.done = None
-            if voice and self.speech == BARGE_IN:
+            if voice and self.speech == BARGE_IN and not voice_probe.rejected:
                 self.barged = voice.barge_in()
         else:
             self.silence += 1
+        voice_probe.push(frame, voiced)
+        if voice_probe.rejected:
+            if self.barged and voice:
+                voice.speaker.resume()
+                self.barged = False
+            emit("listening")
+            if self.silence >= TURN_CHECK and not settings["keepSegments"]:
+                self.end("live reject")
+                return
         if self.silence == TURN_CHECK and self.speech >= self.min_speech():
             # On the capture thread: the pipe holds the audio meanwhile.
             # Speech that went on within the last one's commit hold is
@@ -2350,11 +2558,21 @@ class Segmenter:
     def end(self, ended, unfinished=False):
         global commit_at
         end = self.count - self.silence
+        rejected = voice_probe.rejected
+        drop = bool(rejected) and not settings["keepSegments"]
         # Speech too short to judge (noise) re-arms the commit it put off, or
         # that would wait on a segment that never comes.
-        if self.speech >= MIN_SPEECH or self.joined:
+        if (self.speech >= MIN_SPEECH and not drop) or self.joined:
             commit_at = self.count + COMMIT_SILENCE
-        if self.speech >= self.min_speech():
+        if drop:
+            if self.barged and voice:
+                voice.speaker.resume()
+            log(
+                f"{len(self.current) * FRAME / RATE:.1f}s {ended} "
+                f"skipped (live reject), {rejected}"
+            )
+            segments.put(("rejected",))
+        elif self.speech >= self.min_speech():
             segments.put(
                 (
                     "segment",
@@ -2371,6 +2589,7 @@ class Segmenter:
                 )
             )
         self.reset()
+        voice_probe.stop()
         emit("listening")
 
     def listen(self, frame):
@@ -2396,6 +2615,7 @@ class Segmenter:
             self.onset = self.count
             # Recording first: replies wait on one or the other throughout.
             emit("recording")
+            voice_probe.start(self.current)
             self.joined = commit_at is not None
             if self.joined:
                 log("  speech before the commit: put off")
@@ -2447,6 +2667,7 @@ def microphone_frames(segmenter):
     try:
         fd = rec.stdout.fileno()
         fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, 1 << 20)
+        caret.start()
         emit("listening")
         pending = b""
         mains = on_mains()
@@ -2468,6 +2689,7 @@ def microphone_frames(segmenter):
             pending = pending[n * FRAME * 2 :]
             yield from pcm.reshape(n, FRAME)
     finally:
+        caret.close()
         rec.terminate()
         rec.wait()
 
