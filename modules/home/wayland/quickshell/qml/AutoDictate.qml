@@ -11,9 +11,8 @@ import Quickshell.Io
 // unit's status text.
 //
 // A left click opens a menu of switches (AutoDictateMenu.qml): the voice
-// profile filter, whether segments are saved, and with voice mode built in,
-// its parts. A right click
-// starts or stops dictation directly.
+// profile filter, auto-submit, whether segments are saved, and with voice
+// mode built in, its parts. A right click starts or stops dictation directly.
 BarModule {
     id: root
 
@@ -120,6 +119,7 @@ BarModule {
             id: switches
 
             property bool autoSend: true
+            property bool autoSubmit: false
             property bool readAloud: true
             property bool soundCues: true
             property bool voiceProfile: true

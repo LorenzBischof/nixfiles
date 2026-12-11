@@ -2,7 +2,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // Contents of the dictation dropdown: the switch for the unit itself, the
-// voice profile filter, whether segments are saved, and, with voice mode built in, switches for its parts.
+// voice profile filter, auto-submit, whether segments are saved, and, with
+// voice mode built in, switches for its parts.
 // Those are written to the settings file auto-dictate reads as it goes (see
 // auto-dictate.py), so they take effect without a restart and hold whether or
 // not it is running.
@@ -41,6 +42,20 @@ Column {
         detail: root.settings.voiceProfile ? "on" : "off"
 
         onClicked: root.settings.voiceProfile = !root.settings.voiceProfile
+    }
+
+    // On, Enter is pressed once the user stops speaking, as a voice message is
+    // sent then. Voice mode's Auto-send is separate: it covers coordinator
+    // threads, this every other window.
+    MenuRow {
+        width: parent.width
+
+        icon: root.settings.autoSubmit ? "󰌑" : "󰌐"
+        text: "Auto-submit"
+        checked: root.settings.autoSubmit
+        detail: root.settings.autoSubmit ? "on" : "off"
+
+        onClicked: root.settings.autoSubmit = !root.settings.autoSubmit
     }
 
     // On, every segment's audio and verdict is kept for two weeks in

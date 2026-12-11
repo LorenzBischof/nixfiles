@@ -187,7 +187,8 @@ in
         whether every segment's audio and verdict is kept in
         ~/.local/state/auto-dictate/segments, to label for the voice profile,
         and a description of what is being recorded to save with them,
-        whether coordinator threads are talked to, and whether their
+        whether Enter is pressed once the user stops speaking, whether
+        coordinator threads are talked to, and whether their
         replies are read aloud.
       '';
     };
