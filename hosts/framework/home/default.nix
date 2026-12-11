@@ -172,9 +172,25 @@ in
     (pkgs.callPackage ../../../packages/ovis-desktop.nix { })
     # Pairs with T3 Code's server on the vps (hosts/vps/t3code). Without
     # its bundled claude and codex, so threads run here use our wrappers.
-    (llm-agents.t3code-desktop.override {
-      t3code = llm-agents.t3code.override { providerPackages = [ ]; };
-    })
+    # Electron 44 leaves Wayland IME off and defaults text-input to v1, which
+    # Sway does not implement; enable v3 so dictation-caret tracks its caret.
+    (
+      let
+        t3codeDesktop = llm-agents.t3code-desktop.override {
+          t3code = llm-agents.t3code.override { providerPackages = [ ]; };
+        };
+      in
+      symlinkJoin {
+        inherit (t3codeDesktop) name;
+        paths = [ t3codeDesktop ];
+        nativeBuildInputs = [ makeWrapper ];
+        postBuild = ''
+          wrapProgram $out/bin/t3code-desktop \
+            --set T3CODE_DESKTOP_LAUNCHER_PATH "$out/bin/t3code-desktop" \
+            --add-flags "--ozone-platform-hint=auto --enable-wayland-ime --wayland-text-input-version=3"
+        '';
+      }
+    )
     github-cli
     (lib.hiPrio gh)
     # Keep KeePassXC off the AT-SPI bus. Qt uses this address in place
