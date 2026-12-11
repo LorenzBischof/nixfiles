@@ -85,6 +85,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 import wave
 from pathlib import Path
 
@@ -209,10 +210,8 @@ T3_URL = "http://127.0.0.1:3773/mcp"
 T3_APP_ID = "com.t3tools.T3Code"
 # Kokoro v1.0's speaker that reads replies: 3 is af_heart.
 VOICE_ID = 3
-# Speech that cuts the reply being read off: any voice, since echo
-# cancellation keeps the reply's own out (2026-12-09: none of a 12 s reply
-# got through).
-BARGE_IN = frames(0.6)
+DUCK_GAIN = 0.8  # about 2 dB down while the live voice check is pending
+DUCK_TRIES = 4  # gain lookups or writes before the ducking gives up on a reply
 POLL_RUNNING = 0.3  # seconds between reads of the thread while it works...
 POLL_IDLE = 2.0  # ...and otherwise, for what a finished background task adds
 # While the agent runs a turn and nothing is read aloud, a soft hum says it
@@ -328,6 +327,7 @@ class Settings:
 
     def __init__(self, path):
         self.path = path
+        self.lock = threading.Lock()
         self.mtime = None
         self.values = {}
 
@@ -336,19 +336,20 @@ class Settings:
         default = SWITCHES[key]
         if not self.path:
             return default
-        try:
-            mtime = os.stat(self.path).st_mtime_ns
-            if mtime != self.mtime:
-                self.mtime = mtime  # a bad file is told of once, not per read
-                with open(self.path) as f:
-                    values = json.load(f)
-                self.values = values if isinstance(values, dict) else {}
-                log(f"settings: {self.values}")
-        except FileNotFoundError:
-            self.mtime, self.values = None, {}
-        except (OSError, ValueError) as e:
-            log(f"settings unreadable, keeping the last: {e}")
-        value = self.values.get(key, default)
+        with self.lock:
+            try:
+                mtime = os.stat(self.path).st_mtime_ns
+                if mtime != self.mtime:
+                    self.mtime = mtime  # a bad file is told of once, not per read
+                    with open(self.path) as f:
+                        values = json.load(f)
+                    self.values = values if isinstance(values, dict) else {}
+                    log(f"settings: {self.values}")
+            except FileNotFoundError:
+                self.mtime, self.values = None, {}
+            except (OSError, ValueError) as e:
+                log(f"settings unreadable, keeping the last: {e}")
+            value = self.values.get(key, default)
         return value if type(value) is type(default) else default
 
 
@@ -402,11 +403,12 @@ class VoiceProbe:
     """Check whether an open segment sounds like the user speaking nearby.
 
     Check a growing prefix with preroll until a match or the voiced-audio
-    deadline. Notify on a live match with the profile. The full segment still
-    decides dictation and playback.
+    deadline. In voice mode, lower the reply's volume while checking and hold
+    that reply on a profile match. The full segment still decides dictation.
     """
 
-    def __init__(self):
+    def __init__(self, speaker=None):
+        self.speaker = speaker
         self.listener = None
         self.lock = threading.Lock()
         self.event = threading.Event()
@@ -414,6 +416,7 @@ class VoiceProbe:
         self.frames = None  # list of frames while checking, None when idle/decided
         self.voiced = 0
         self.next_check = LIVE_CHECK_SPEECH
+        self.playback = self.barged = None
         threading.Thread(target=self.run, daemon=True).start()
 
     def attach(self, listener):
@@ -425,9 +428,13 @@ class VoiceProbe:
     def start(self, initial_frames):
         with self.lock:
             self.generation += 1
+            self.playback = self.speaker.current_playback() if self.speaker else None
+            self.barged = None
             self.frames = list(initial_frames)
             self.voiced = 1
             self.next_check = LIVE_CHECK_SPEECH
+            if self.playback is not None and self.profile_enabled():
+                self.speaker.duck(self.playback)
 
     def push(self, frame, is_voiced):
         with self.lock:
@@ -441,10 +448,51 @@ class VoiceProbe:
 
     def stop(self):
         with self.lock:
-            self.generation += 1
-            self.frames = None
+            self.finish_live()
             self.voiced = 0
             self.next_check = LIVE_CHECK_SPEECH
+            return self.generation, self.barged
+
+    def finish_live(self):
+        """Stop checking and restore the volume, with the probe lock held."""
+        self.frames = None
+        if self.playback is not None:
+            self.speaker.duck(self.playback, enabled=False)
+
+    def profile_enabled(self):
+        return (
+            self.listener is not None
+            and self.listener.profile is not None
+            and settings["voiceProfile"]
+        )
+
+    def confirm(self, generation, similar, c50):
+        """Use completed speech if the live check did not hold the reply."""
+        if (
+            similar is None
+            or not math.isfinite(similar)
+            or not (similar >= MIN_VOICE and c50 >= MIN_C50)
+        ):
+            return None
+        with self.lock:
+            if self.holdable(generation):
+                self.barged = self.speaker.hold(self.playback)
+                return self.barged
+        return None
+
+    def can_hold(self, generation):
+        """Whether confirm() could still hold the reply for this check."""
+        with self.lock:
+            return self.holdable(generation)
+
+    def holdable(self, generation):
+        return (
+            generation == self.generation
+            and self.frames is None
+            and self.barged is None
+            and self.playback is not None
+            and self.profile_enabled()
+        )
 
     def check_once(self):
         """Run one pending live check if eligible."""
@@ -456,7 +504,7 @@ class VoiceProbe:
             ):
                 return False
             listener = self.listener
-            use_profile = listener.profile is not None and settings["voiceProfile"]
+            use_profile = self.profile_enabled()
             if not use_profile and self.voiced < LIVE_ECHO_SPEECH:
                 self.next_check = LIVE_ECHO_SPEECH
                 return False
@@ -474,21 +522,30 @@ class VoiceProbe:
             )
         except Exception as e:
             log(f"  live voice check failed: {e}")
+            with self.lock:
+                if gen == self.generation:
+                    self.finish_live()
             return False
         speech_s = voiced_count * FRAME / RATE
         with self.lock:
             if self.frames is None or gen != self.generation:
                 return True
-            if matched:
-                self.frames = None
+            profile_match = matched and use_profile and self.profile_enabled()
+            if matched and (not use_profile or profile_match):
+                if profile_match and self.playback is not None:
+                    self.barged = self.speaker.hold(self.playback)
+                self.finish_live()
                 log(f"  live voice: matched at {speech_s:.2f}s ({summary})")
             elif voiced_count >= LIVE_DECIDE_SPEECH:
-                self.frames = None
+                self.finish_live()
                 log(f"  live voice: no match at {speech_s:.2f}s ({summary})")
-        # The result belongs to the open segment when accepted above. Let
-        # capture continue while notify-send talks to the desktop.
-        if matched and use_profile:
-            notify_segment("Voice matched your profile", silent=True)
+        if profile_match:
+            threading.Thread(
+                target=notify_segment,
+                args=("Voice matched your profile",),
+                kwargs={"silent": True},
+                daemon=True,
+            ).start()
         return True
 
     def run(self):
@@ -686,7 +743,7 @@ class Listener:
             similar = None
             if use_profile:
                 similar = float(self.voice(audio) @ self.profile)
-                if similar < MIN_VOICE:
+                if not math.isfinite(similar) or similar < MIN_VOICE:
                     return False, f"voice {similar:.2f}"
             c50 = self.c50(audio)
         summary = (
@@ -981,6 +1038,106 @@ def lead_seconds():
     return BLUETOOTH_LEAD if '"name":"bluez_' in out.replace(" ", "") else 0
 
 
+class StreamDucking:
+    """Adjust a single pw-play node, off the capture and playback threads."""
+
+    def __init__(self, current_playback):
+        self.current_playback = current_playback
+        self.target = None
+        self.event = threading.Event()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def set_target(self, playback):
+        self.target = playback
+        self.event.set()
+
+    def active_target(self):
+        target = self.target
+        if (
+            target is not None
+            and settings["voiceProfile"]
+            and settings["readAloud"]
+            and target == self.current_playback()
+        ):
+            return target
+        return None
+
+    @staticmethod
+    def gain(name):
+        result = subprocess.run(
+            ["pw-dump", name], capture_output=True, text=True, timeout=0.25, check=True
+        )
+        for obj in json.loads(result.stdout or "[]"):
+            info = obj.get("info") or {}
+            if (info.get("props") or {}).get("node.name") == name:
+                return next(
+                    (
+                        props["volume"]
+                        for props in info.get("params", {}).get("Props", [])
+                        if "volume" in props
+                    ),
+                    None,
+                )
+        return None
+
+    @staticmethod
+    def set_gain(name, gain):
+        # Resolve the unique node name on each call. A recycled PipeWire ID
+        # could point at an unrelated stream or device after pw-play exits.
+        result = subprocess.run(
+            ["pw-cli", "set-param", name, "Props", json.dumps({"volume": gain})],
+            capture_output=True,
+            timeout=0.25,
+            check=True,
+        )
+        if result.stderr:
+            raise OSError(result.stderr.decode().strip())
+
+    def run(self):
+        attempted = original = None
+        lowered = False
+        failed, failures, retry_at = None, 0, 0.0  # retries, per target
+        while True:
+            self.event.clear()
+            target = self.active_target()
+            if original is not None and (original[0] != target or not lowered):
+                try:
+                    (name, _, _), gain = original
+                    if self.gain(name) is not None:
+                        self.set_gain(name, gain)
+                    original = None
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    pass  # retry restoration if the stream is still there
+            if target != failed:
+                failed, failures, retry_at = target, 0, 0.0
+            if target != attempted and original is None:
+                if not target:
+                    attempted, failures = target, 0
+                elif time.monotonic() >= retry_at:
+                    try:
+                        name = target[0]
+                        gain = self.gain(name)
+                        if gain is None:  # pw-play may not have its node yet
+                            raise ValueError(f"no volume for {name}")
+                        if gain > 0 and target == self.active_target():
+                            # A failed command may already have reached PipeWire.
+                            original = target, gain
+                            lowered = False
+                            self.set_gain(name, gain * DUCK_GAIN)
+                            lowered = True
+                        attempted, failures = target, 0
+                    except (OSError, ValueError, subprocess.SubprocessError) as e:
+                        # Retry while the target is current; a lowered volume
+                        # is restored above first.
+                        failures += 1
+                        if failures >= DUCK_TRIES:
+                            log(f"  could not lower the reading volume: {e}")
+                            attempted, failures = target, 0
+                        else:
+                            retry_at = time.monotonic() + 0.05 * 2**failures
+            self.event.wait(0.05 if self.target or original is not None else None)
+
+
 class Speaker:
     """Reads text aloud with Kokoro, a sentence at a time, and can be cut off
     knowing how much was heard. On 6 threads Kokoro makes a sentence in a
@@ -993,14 +1150,12 @@ class Speaker:
         self.lock = threading.Lock()
         self.generation = 0  # bumped by stop(), which drops what is queued
         self.player = None  # pw-play, while a reply is read
+        self.player_name = None
+        self.ducking = StreamDucking(self.current_playback)
         self.started = None  # when the player was given its first audio
-        self.played = []  # (sentence, seconds) written to the player, in order
-        self.cut = None  # what was heard of the last reply cut off
-        # Whether stop() dropped a reply before any of it was heard, as one
-        # that came while the user spoke, which their message then stops.
-        self.missed = False
-        self.held = None  # (since, sentences) cut off by a barge-in, to resume
-        self.making = None  # the sentence taken from the queue, not yet played
+        self.played = []  # (sentence, reply, seconds) written to the player
+        self.held = None  # (since, remaining sentences, words heard) of a cut
+        self.making = None  # (sentence, reply) being synthesized
         try:
             self.pace = float(PACE_FILE.read_text())
         except (OSError, ValueError):
@@ -1025,7 +1180,7 @@ class Speaker:
         )
         self.tts = sherpa_onnx.OfflineTts(config)
 
-    def say(self, text):
+    def say(self, text, reply=None):
         if not settings["readAloud"]:
             return
         with self.lock:
@@ -1035,7 +1190,7 @@ class Speaker:
                 if not sentence.strip():
                     continue
                 if self.held is not None:  # read once resumed, after the rest
-                    self.held[1].append(sentence.strip())
+                    self.held[1].append((sentence.strip(), reply))
                 elif idle:
                     idle = False
                     # Nothing is playing, so this sentence keeps the reply
@@ -1045,91 +1200,94 @@ class Speaker:
                     for part in (
                         CLAUSE.split(sentence.strip()) if long else [sentence.strip()]
                     ):
-                        self.queue.put((generation, part))
+                        self.queue.put((generation, part, reply))
                 else:
-                    self.queue.put((generation, sentence.strip()))
+                    self.queue.put((generation, sentence.strip(), reply))
 
     @property
     def busy(self):
         with self.lock:
             return self.player is not None or not self.queue.empty()
 
-    def heard(self, elapsed):
-        """The words played in `elapsed` seconds, the last sentence's in
-        proportion to its time played."""
-        words = []
-        for sentence, seconds in self.played:
-            part = sentence.split()
-            if elapsed < seconds:
-                words += part[: int(len(part) * elapsed / seconds)]
-                break
-            words += part
-            elapsed -= seconds
-        return " ".join(words[-HEARD_WORDS:])
-
     def position(self):
-        """What was heard so far, if a reply is being played; with the lock held."""
+        """The playing sentence's index and elapsed seconds, with the lock held."""
         if self.player is None:
             return None
         elapsed = time.monotonic() - self.started
-        return self.heard(elapsed) if elapsed < self.length() else None
+        for index, (_, _, seconds) in enumerate(self.played):
+            if elapsed < seconds:
+                return index, elapsed
+            elapsed -= seconds
+        return None
 
     def length(self):
         """Seconds of audio written to the player; with the lock held."""
-        return sum(seconds for _, seconds in self.played)
+        return sum(seconds for _, _, seconds in self.played)
 
-    def hearing(self):
-        """What was heard so far of the reply being played, or None."""
+    def current_playback(self):
+        """Identify the audible playback at speech onset."""
         with self.lock:
-            return self.position()
+            if (position := self.position()) is not None:
+                return self.player_name, self.started, self.played[position[0]][1]
+        return None
 
-    def unheard(self):
-        """The sentences played or playing but not yet finished; with the
-        lock held."""
-        if self.player is None:
-            return []
-        elapsed = time.monotonic() - self.started
-        for i, (_, seconds) in enumerate(self.played):
-            if elapsed < seconds:
-                return [sentence for sentence, _ in self.played[i:] if sentence]
-            elapsed -= seconds
-        return []
-
-    def hold(self):
-        """Cut the reading off for speech that may not be meant for it, and
-        keep the rest, from the sentence cut, for resume(); stop() drops it.
-        Returns what was heard."""
+    def duck(self, playback, enabled=True):
         with self.lock:
-            heard = self.position()
-            # Cut off again before the last was settled: keep both.
-            rest = (self.held[1] if self.held else []) + self.unheard()
+            if enabled:
+                self.ducking.set_target(playback)
+            elif self.ducking.target == playback:
+                self.ducking.set_target(None)
+
+    def hold(self, playback, any_voice=False):
+        """Hold the reply heard at onset, if it is still playing; without a
+        voice profile only for `any_voice`."""
+        with self.lock:
+            position = self.position()
+            if (
+                position is None
+                or not (settings["voiceProfile"] or any_voice)
+                or not settings["readAloud"]
+            ):
+                return None
+            index, elapsed = position
+            sentence, reply, seconds = self.played[index]
+            if playback != (self.player_name, self.started, reply):
+                return None
+            words = [
+                word
+                for previous, source, _ in self.played[:index]
+                if source == reply
+                for word in previous.split()
+            ]
+            part = sentence.split()
+            words += part[: int(len(part) * elapsed / seconds)]
+            heard = " ".join(words[-HEARD_WORDS:])
+            rest = [(text, source) for text, source, _ in self.played[index:] if text]
             if self.making is not None:
                 rest.append(self.making)
             while not self.queue.empty():
-                rest.append(self.queue.get_nowait()[1])
+                rest.append(self.queue.get_nowait()[1:])
             self.generation += 1
-            if self.player is not None:
-                self.close(kill=True)
-            if heard is not None:
-                self.cut = heard
-            self.held = (time.monotonic(), rest)
-        return heard
+            self.close(kill=True)
+            self.held = held = (time.monotonic(), rest, heard)
+        log(f"  barge-in, heard {heard!r}")
+        return held
 
-    def resume(self):
+    def resume(self, held=None):
         """Read on from where hold() cut off, then what came meanwhile."""
         with self.lock:
-            if self.held is None:
+            if self.held is None or (held is not None and self.held is not held):
                 return False
-            rest, self.held, self.cut = self.held[1], None, None
-            for sentence in rest:
-                self.queue.put((self.generation, sentence))
+            rest, self.held = self.held[1], None
+            for sentence, reply in rest:
+                self.queue.put((self.generation, sentence, reply))
         log(f"  resumed, {len(rest)} sentences")
         return True
 
-    def drop_held(self):
+    def drop_held(self, held):
         """Drop what hold() kept, and what came meanwhile."""
         with self.lock:
-            if self.held is None:
+            if self.held is not held:
                 return
             self.held = None
         log("  held reading dropped")
@@ -1167,36 +1325,20 @@ class Speaker:
         threading.Thread(target=player.wait, daemon=True).start()
 
     def stop(self):
-        """Stop reading and drop what is queued. Returns what was heard if a
-        reply was cut off, and keeps it for take_cut()."""
+        """Stop reading and drop what is queued."""
         with self.lock:
-            pending = bool(self.held and self.held[1]) or self.making is not None
             self.generation += 1
             self.held = None
             while not self.queue.empty():
                 self.queue.get_nowait()
-                pending = True
-            heard = None
             if self.player is not None:
-                heard = self.position()
                 self.close(kill=True)
-                if heard is not None:
-                    self.cut = heard
-            if pending and self.cut is None:
-                self.missed = True
-        return heard
-
-    def take_cut(self):
-        """What was heard of the reply cut off, or None, and whether one was
-        dropped unheard; both are then forgotten."""
-        with self.lock:
-            cut, missed = self.cut, self.missed
-            self.cut, self.missed = None, False
-        return cut, missed
 
     def close(self, kill=False):
         """Close the player; with the lock held."""
         player, self.player = self.player, None
+        self.player_name = None
+        self.ducking.set_target(None)
         self.played, self.started = [], None
         if kill:
             player.kill()
@@ -1245,7 +1387,7 @@ class Speaker:
                 # Waiting on whether the speech that cut it off was meant
                 # for it; what streams in meanwhile waits in the queue.
                 if time.monotonic() - held[0] > HELD_MAX:
-                    self.drop_held()
+                    self.drop_held(held)
                 time.sleep(0.05)
                 continue
             if (
@@ -1253,8 +1395,7 @@ class Speaker:
             ) and self.player is None:
                 # The user is speaking (a segment is open, or its commit
                 # waits on whether they go on): a reply waits until they are
-                # done rather than starting over them. One already playing
-                # is cut off by a barge-in instead.
+                # done rather than starting over them.
                 time.sleep(0.05)
                 continue
             reading, take = settings["readAloud"], None
@@ -1266,7 +1407,7 @@ class Speaker:
                 # Taken and marked as being made at once, so hold() always
                 # finds it in the queue or in `making`.
                 if item and item[0] == self.generation and reading:
-                    take, self.making = item, item[1]
+                    take, self.making = item, item[1:]
             if item is None:
                 time.sleep(0.05)
                 # Switched off in the bar: what is still playing stops too.
@@ -1281,7 +1422,7 @@ class Speaker:
                 continue
             if take is None:  # dropped by stop() or hold(), or reading is off
                 continue
-            generation, sentence = take
+            generation, sentence, reply = take
             try:
                 if self.tts is None:
                     self.load()
@@ -1302,17 +1443,21 @@ class Speaker:
                 if args.dry_run:
                     continue
                 if self.player is None:
-                    self.player = self.start_player(audio.sample_rate)
+                    self.player_name = f"auto-dictate-voice-{uuid.uuid4().hex}"
+                    self.player = self.start_player(
+                        audio.sample_rate, name=self.player_name
+                    )
                     self.started = time.monotonic()
                     lead = lead_seconds()
                     if lead:
-                        self.played.append(("", lead))
+                        self.played.append(("", reply, lead))
                         pcm = bytes(2 * int(lead * audio.sample_rate)) + pcm
                     set_speaking(True)
                 elif time.monotonic() - self.started > self.length():
                     # The player ran dry in between: time from now on.
+                    self.ducking.set_target(None)
                     self.started = time.monotonic() - self.length()
-                self.played.append((sentence, seconds))
+                self.played.append((sentence, reply, seconds))
                 player = self.player
             try:
                 player.stdin.write(pcm)
@@ -1332,11 +1477,10 @@ class Voice:
     says a message is going; a soft hum, that the agent is running a turn.
     A message within RESTART of the last one to the thread restarts its turn.
 
-    Any voice (BARGE_IN of speech) holds the reading. If the segment turns out
-    to be another voice, noise or a backchannel ("mhm"), the reading goes on
+    Speech holds the reading after a voice profile match. If the segment
+    turns out to be noise or a backchannel ("mhm"), the reading goes on
     from the sentence it cut; otherwise the message sent ends with what was
-    heard, [interrupted while hearing: "..."], or [not read aloud: ...] for a
-    reply that came while the user spoke, and then SPOKEN. The notes go last
+    heard, [interrupted while hearing: "..."], and then SPOKEN. The notes go last
     because T3 shows a message from its tools by its first line. Said alone, "stop", "repeat
     that", "slower" and "faster" act on the reading and send nothing."""
 
@@ -1443,54 +1587,33 @@ class Voice:
                 return title
         return None
 
-    def barge_in(self):
-        """On the capture loop: cut the reading off, whoever speaks, keeping
-        the rest until the segment tells whether it was meant for it.
-        Whether a reading was cut."""
-        if self.speaker.busy:
-            log(f"  barge-in, heard {self.speaker.hold()!r}")
-            return True
-        return False
-
     def playback(self, text):
         """Act on a playback command; whether the text was one."""
         if STOP_READING.match(text):
             log("  stop reading")
             self.speaker.stop()
-            self.speaker.take_cut()
         elif REPEAT.match(text):
             log("  repeat")
             self.speaker.stop()
-            self.speaker.take_cut()
             with self.lock:
                 reply = self.reply
             self.speaker.say(reply)
         elif SLOWER.match(text) or FASTER.match(text):
             self.speaker.step_pace(1 / PACE_STEP if SLOWER.match(text) else PACE_STEP)
-            self.speaker.resume()
+            if not self.speaker.resume():
+                # Not held (no voice profile): read the sentence again at the
+                # new pace, as a cut-off reading resumes.
+                held = self.speaker.hold(self.speaker.current_playback(), True)
+                if held is not None:
+                    self.speaker.resume(held)
         else:
             return False
         return True
-
-    def interrupted(self, overheard=None):
-        """Stop reading; the note on what was heard, if a reply was cut off
-        or the speech started over one (`overheard`, what was heard then),
-        or that a reply was dropped before any of it was read."""
-        self.speaker.stop()
-        cut, missed = self.speaker.take_cut()
-        heard = cut or overheard
-        if heard:
-            return f'[interrupted while hearing: "{heard}"]'
-        if missed:
-            log("  reply dropped unread")
-            return "[not read aloud: your last reply came while I was speaking]"
-        return ""
 
     def clear(self, title):
         """Start the next message to this thread in a fresh session; what a
         reply was cut off at means nothing there, so it is dropped."""
         self.speaker.stop()
-        self.speaker.take_cut()
         self.fresh.add(title)
         self.speaker.cue(CLEAR_NOTES)
         log(f"  voice: next message to {title!r} starts fresh")
@@ -1673,7 +1796,7 @@ class Voice:
             if end <= start:
                 return
             self.spoken[item["itemId"]] = end
-        self.speaker.say(text[start:end])
+        self.speaker.say(text[start:end], reply=(sent, item["itemId"]))
 
 
 def agreed_sentences(before, now):
@@ -1712,7 +1835,7 @@ class Utterance:
         self.start = None  # where its first segment's speech started
         self.title = None  # the coordinator thread talked to, if not dictated
         self.talking = False
-        self.note = ""  # what voice.interrupted() said as it began
+        self.note = ""  # what was heard of a reply the speech interrupted
         self.pending = False  # whether a commit has something to do
         self.finalized = False  # whether drop_final left text on screen
         self.closed = False  # whether a segment ended it: none continues it
@@ -1862,11 +1985,8 @@ class Utterance:
         if cleaned != whole or send:
             log(f"  cleaned: {cleaned!r}" + (", send" if send else ""))
         if talking:
-            # Stop a reply being read now, not once the message goes; the
-            # note says what was heard of the first one cut.
-            if cleaned:
-                note = voice.interrupted(overheard)
-                self.note = self.note or note
+            if cleaned and overheard and not self.note:
+                self.note = f'[interrupted while hearing: "{overheard}"]'
             shown = cleaned
         else:
             # The space a following segment needs, unless the prompt is sent.
@@ -1909,9 +2029,6 @@ class Utterance:
                 self.__init__()
                 return
             message = self.shown.strip()
-            # A reply that came while the commit waited stops too.
-            note = voice.interrupted()
-            self.note = self.note or note
             if self.note and self.title not in voice.fresh:
                 message += "\n\n" + self.note  # a fresh session has no use for it
             message += "\n\n" + SPOKEN
@@ -2013,6 +2130,7 @@ def judge(
     report,
     before=None,
     unfinished=False,
+    on_voice=None,
 ):
     """The segment's text and words, whether it is a lone word to hold, and,
     for a segment that continues an utterance, the text and words of the
@@ -2037,6 +2155,8 @@ def judge(
     transcribe.send(audio if before is None else np.concatenate([before, audio]))
     try:
         similar, c50 = listener(audio)
+        if on_voice is not None:
+            on_voice(similar, c50)
     finally:
         whole, all_words = transcribe.receive()
     if before is not None and not all_words:
@@ -2151,7 +2271,7 @@ def held(words, pauses):
 
 
 # The capture loop's events, in the order heard: ("segment", audio, start,
-# end, joined, unfinished, ended, pauses, overheard, barged, onset) and
+# end, joined, unfinished, ended, pauses, probe_generation, barged) and
 # ("commit",). `joined`: its speech began before the last one's commit.
 segments = queue.Queue()
 
@@ -2173,7 +2293,7 @@ def worker(probe):
     utterance = Utterance()
     last_end = None
     # A lone word's, or unfinished text's, (audio, start, end, joined,
-    # unfinished, keypress token, overheard, onset), held back.
+    # unfinished, keypress token), held back.
     lone = None
     while True:
         kind, *event = segments.get()
@@ -2204,14 +2324,14 @@ def worker(probe):
             unfinished,
             ended,
             pauses,
-            overheard,
+            probe_generation,
             barged,
-            onset,
         ) = event
         # The gap tells a turn cut too early, and spoken on at once, from a new one.
         if last_end is not None:
             ended += f", after {(start - last_end) * FRAME / RATE:.1f}s"
         last_end = end
+        onset = None  # the segment's own audio, if a lone word goes in front
         # A lone word held back goes in front, to be judged with what follows.
         if lone is not None:
             (
@@ -2221,8 +2341,6 @@ def worker(probe):
                 lone_joined,
                 lone_unfinished,
                 lone_keys,
-                lone_overheard,
-                lone_onset,
             ) = lone
             lone = None
             # Unfinished text, only before its commit (it is dropped then):
@@ -2232,14 +2350,28 @@ def worker(probe):
             ):
                 shift = len(lone_audio) * 1000 // RATE
                 pauses = [(at + shift, s, p) for at, s, p in pauses]
+                onset = audio
                 audio, start = np.concatenate([lone_audio, audio]), lone_start
-                onset, joined = lone_onset, lone_joined
+                joined = lone_joined
                 unfinished = unfinished or lone_unfinished
-                overheard = lone_overheard or overheard
                 ended += ", with the held text"
         # Without a verdict, the segment was dropped for another recorder,
         # had no text, or failed.
         note = {"seconds": round(len(audio) / RATE, 2), "ended": ended, "verdict": None}
+
+        def confirm(similar, c50):
+            nonlocal barged
+            if probe_generation is not None and barged is None:
+                if onset is not None:
+                    # The joined audio's score says nothing of this onset.
+                    if not probe.can_hold(probe_generation):
+                        return
+                    try:
+                        similar, c50 = listener(onset)
+                    except Exception as e:  # the transcription still counts
+                        log(f"  voice check of the onset failed: {e}")
+                        return
+                barged = probe.confirm(probe_generation, similar, c50)
 
         def report(verdict, why, text, scores):
             note.update(verdict=verdict, reason=why, text=text, scores=scores)
@@ -2257,6 +2389,7 @@ def worker(probe):
                 ):
                     voice.speaker.cue(WARN_NOTES)
 
+        judged = False
         try:
             try:
                 before = utterance.audio if utterance.joins(start, joined) else None
@@ -2270,9 +2403,11 @@ def worker(probe):
                     report,
                     before,
                     unfinished,
+                    on_voice=confirm,
                 )
             finally:
                 keep_segment(audio, note)
+            judged = True
             if pauses:
                 log(f"  held: {held(words, pauses)}")
             if barged and voice:
@@ -2280,11 +2415,11 @@ def worker(probe):
                 # Not the user speaking to it: read on. "Slower" and the
                 # like resume it themselves, in Utterance.add().
                 if text is None or BACKCHANNEL.match(said) or not said.strip():
-                    if voice.speaker.resume() and text:
+                    if voice.speaker.resume(barged) and text:
                         text = ""  # a backchannel is not sent
                     hold = False
-                elif hold:  # a lone word is not a message yet
-                    voice.speaker.resume()
+                elif hold or not text:  # a lone word, or unsure text, is not sent
+                    voice.speaker.resume(barged)
             if hold:
                 lone = (
                     audio,
@@ -2294,8 +2429,6 @@ def worker(probe):
                     # A lone word waits as long as ever (CONTINUE).
                     unfinished and len(words) > 1,
                     keypresses() if args.keypresses else None,
-                    overheard,
-                    onset,
                 )
             elif text is None:
                 # Ends the utterance: what follows starts anew, and what is
@@ -2303,16 +2436,26 @@ def worker(probe):
                 utterance.closed = True
             elif text:
                 utterance.add(
-                    audio, text, words, start, end, transcribe, overheard, revised
+                    audio,
+                    text,
+                    words,
+                    start,
+                    end,
+                    transcribe,
+                    barged[2] if barged else None,
+                    revised,
                 )
         except Exception as e:  # keep listening; the next segment retries
             log(f"segment failed: {e}")
             # What was said before it still goes at the commit.
             utterance.closed = True
+            if barged and voice and not judged:
+                # No verdict to cut the reading for: read on.
+                voice.speaker.resume(barged)
         if barged and voice and lone is None:
             # Typed elsewhere, or dropped: the reading it cut is not wanted.
             # A lone word held is judged with what follows instead.
-            voice.speaker.drop_held()
+            voice.speaker.drop_held(barged)
         segments.task_done()
 
 
@@ -2424,10 +2567,7 @@ class Segmenter:
         self.done = None  # Smart Turn's answer for the current pause
         self.pauses = []  # (ms into the segment, seconds, Smart Turn's answer)
         self.warm = False  # whether the VAD has seen every frame since a reset
-        self.overheard = None  # what was heard of a reply playing as it opened
-        self.barged = False  # whether it cut the reading off
         self.joined = False  # whether it opened before the last one's commit
-        self.onset = None  # the frame its speech began on, after the pre-roll
 
     @property
     def idle(self):
@@ -2455,8 +2595,6 @@ class Segmenter:
             self.speech += 1
             self.silence = 0
             self.done = None
-            if voice and self.speech == BARGE_IN:
-                self.barged = voice.barge_in()
         else:
             self.silence += 1
         if self.probe is not None:
@@ -2489,6 +2627,7 @@ class Segmenter:
     def end(self, ended, unfinished=False):
         global commit_at
         end = self.count - self.silence
+        probe_generation, barged = self.probe.stop() if self.probe else (None, None)
         # Speech too short to judge (noise) re-arms the commit it put off, or
         # that would wait on a segment that never comes.
         if self.speech >= MIN_SPEECH or self.joined:
@@ -2504,13 +2643,10 @@ class Segmenter:
                     unfinished,
                     ended,
                     self.pauses,
-                    self.overheard,
-                    self.barged,
-                    self.onset,
+                    probe_generation,
+                    barged,
                 )
             )
-        if self.probe is not None:
-            self.probe.stop()
         self.reset()
         emit("listening")
 
@@ -2533,8 +2669,6 @@ class Segmenter:
             self.warm = True
         if self.vad(frame) >= START:
             self.current, self.speech, self.silence = list(self.history), 1, 0
-            self.overheard = voice and voice.speaker.hearing()
-            self.onset = self.count
             # Recording first: replies wait on one or the other throughout.
             emit("recording")
             if self.probe is not None:
@@ -2599,8 +2733,8 @@ def microphone_frames(segmenter):
             mains, was = on_mains(), mains
             if was and not mains:
                 raise Unplugged
-            # A commit waits on the clock: read often enough to keep it on time.
-            idle = segmenter.idle and commit_at is None
+            # Check often enough to duck when speech starts and to commit on time.
+            idle = segmenter.idle and commit_at is None and not speaking
             time.sleep(IDLE_POLL if idle else ACTIVE_POLL)
             data = os.read(fd, 1 << 20)
             if not data:
@@ -2615,31 +2749,33 @@ def microphone_frames(segmenter):
         rec.wait()
 
 
-# systemd stops it with SIGTERM; exit through the finally above.
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-
-
 def worker_died(failure):
     """Exit when the worker dies, which would leave it listening to no end."""
     threading.__excepthook__(failure)
     os._exit(1)  # a failure, so systemd starts it again
 
 
-threading.excepthook = worker_died
-voice = Voice() if args.coordinator_project and args.tts and args.t3_token else None
-probe = None if args.file else VoiceProbe()
-threading.Thread(target=worker, args=(probe,), daemon=True).start()
-segmenter = Segmenter(Vad(args.vad), SmartTurn(args.turn), probe)
+voice = None
 
-if args.file:
-    for frame in file_frames(args.file):
-        segmenter.feed(frame)
-    segments.join()
-    if voice:
-        voice.wait()
-else:
-    try:
-        for frame in microphone_frames(segmenter):
+
+if __name__ == "__main__":
+    # systemd stops it with SIGTERM; exit through the finally above.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    threading.excepthook = worker_died
+    if args.coordinator_project and args.tts and args.t3_token:
+        voice = Voice()
+    probe = None if args.file else VoiceProbe(voice.speaker if voice else None)
+    threading.Thread(target=worker, args=(probe,), daemon=True).start()
+    segmenter = Segmenter(Vad(args.vad), SmartTurn(args.turn), probe)
+    if args.file:
+        for frame in file_frames(args.file):
             segmenter.feed(frame)
-    except Unplugged:
-        log("charger unplugged: stopping")
+        segments.join()
+        if voice:
+            voice.wait()
+    else:
+        try:
+            for frame in microphone_frames(segmenter):
+                segmenter.feed(frame)
+        except Unplugged:
+            log("charger unplugged: stopping")
