@@ -193,7 +193,14 @@ such as "the table" or "option two", without saying what they are.
 
 Once you judge it done and needing nothing more from the user, settle it
 yourself with `t3_thread_organize` (action `settle`), without asking; a later
-follow-up can still be sent to it.
+follow-up can still be sent to it. A thread whose work produced a pull
+request is the exception: make sure the pull request is linked to that
+thread (`t3_thread_read` lists the thread's pull requests; link a missing
+one with `link_pull_request`, passing the thread's `threadId`), and leave
+the thread unsettled while the pull request is open, even when the work
+and its tests are done. T3 settles it when the pull request is merged. If
+such a thread was settled while its pull request is still open, unsettle
+it (action `unsettle`).
 
 When the background wait reports a pending request, read the thread and
 tell the user what it is asking, as self-contained as a result; answer it
