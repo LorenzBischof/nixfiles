@@ -779,12 +779,12 @@ class ReplyReadingTests(unittest.TestCase):
     """Voice mode reads a turn's last message once the turn completes, and
     leaves the progress notes before it on screen."""
 
-    def read(self, run_status, active_run=None, spoken=True):
+    def read(self, run_status, active_run=None, spoken=True, send=False, **thread):
         voice = dictate.Voice.__new__(dictate.Voice)
         voice.lock = threading.Lock()
         voice.thread, voice.after, voice.sent, voice.aloud = "thread", -1, 1, True
         voice.spoken, voice.reply = set(), ""
-        voice.active = threading.Event()
+        voice.active = None
         voice.speaker = Mock()
         voice.sent_event = Mock()
         voice.sent_event.wait.side_effect = StopIteration  # one pass only
@@ -799,8 +799,14 @@ class ReplyReadingTests(unittest.TestCase):
                 "text": text,
             }
 
+        def call(*_):
+            if send:  # a message is sent while this read is under way
+                voice.sent = 2
+            return result
+
         voice.t3 = Mock()
-        voice.t3.call.return_value = {
+        voice.t3.call.side_effect = call
+        result = {
             "items": [
                 item(
                     1,
@@ -814,6 +820,7 @@ class ReplyReadingTests(unittest.TestCase):
             "thread": {
                 "status": "running" if active_run else "completed",
                 "activeRunId": active_run,
+                **thread,
             },
             "recentRuns": [{"runId": "run-1", "status": run_status}],
         }
@@ -835,17 +842,160 @@ class ReplyReadingTests(unittest.TestCase):
 
     def test_hums_while_a_spoken_turn_runs(self):
         voice = self.read("running", active_run="run-1")
-        self.assertTrue(voice.active.is_set())
+        self.assertTrue(voice.active)
 
     def test_stays_silent_while_a_typed_turn_runs(self):
         voice = self.read("running", active_run="run-1", spoken=False)
-        self.assertFalse(voice.active.is_set())
+        self.assertFalse(voice.active)
+        voice.speaker.say.assert_not_called()
+
+    def test_stays_silent_while_waiting_on_a_thread(self):
+        voice = self.read("running", active_run="run-1", blockedOnThreadWait=True)
+        self.assertFalse(voice.active)
+
+    def test_finished_turn_stops_the_hum(self):
+        self.assertFalse(self.read("completed").active)
+
+    def test_read_begun_before_a_newer_send_leaves_the_hum(self):
+        voice = self.read("completed", send=True)
+        self.assertIsNone(voice.active)
         voice.speaker.say.assert_not_called()
 
     def test_reads_nothing_of_an_interrupted_turn(self):
         voice = self.read("interrupted")
         voice.speaker.say.assert_not_called()
         self.assertEqual(voice.after, 5)
+
+
+class WorkingHumTests(unittest.TestCase):
+    """The working hum plays once, WORKING_WAIT after a spoken message's
+    chime, while that turn still runs and nothing else plays."""
+
+    def setUp(self):
+        self.settings = dictate.SWITCHES.copy()
+        for name, value in (("settings", self.settings), ("recording", False)):
+            context = patch.object(dictate, name, value)
+            context.start()
+            self.addCleanup(context.stop)
+        self.now = 0.0
+        clock = patch.object(dictate.time, "monotonic", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        voice = self.voice = dictate.Voice.__new__(dictate.Voice)
+        voice.lock = threading.Lock()
+        voice.sent, voice.active, voice.hum_timer = 1, True, None
+        voice.fresh, voice.last, voice.running, voice.complained = (
+            set(),
+            None,
+            False,
+            None,
+        )
+        voice.sent_event = Mock()
+        voice.speaker = Mock(busy=False, held=None)
+        voice.t3 = Mock()
+        voice.t3.call.return_value = {"items": [{"position": 4}]}
+        self.timers = []
+        timer = patch.object(dictate.threading, "Timer", side_effect=self.timer)
+        timer.start()
+        self.addCleanup(timer.stop)
+
+    def timer(self, delay, function, args):
+        self.timers.append(Mock(delay=delay, function=function, args=args))
+        return self.timers[-1]
+
+    def send(self, chime_at, send_at):
+        def cue(*_):
+            self.now = chime_at
+
+        self.voice.speaker.cue.side_effect = cue
+
+        def call(*_):
+            self.now = send_at
+            return {"items": [{"position": 4}]}
+
+        self.voice.t3.call.side_effect = call
+        with patch.object(dictate, "log"), patch.object(dictate, "notify_segment"):
+            self.voice.send("Hi.", thread="thread")
+
+    def test_send_times_the_hum_from_the_chime(self):
+        self.send(3.0, 3.5)
+        (timer,) = self.timers
+        self.assertEqual(timer.delay, dictate.WORKING_WAIT - 0.5)
+        self.assertEqual(timer.args, (2,))
+        timer.start.assert_called_once()
+
+    def test_next_send_resets_the_hum(self):
+        self.send(0.0, 0.2)
+        self.send(5.0, 5.1)
+        first, second = self.timers
+        first.cancel.assert_called_once()
+        self.assertEqual(second.args, (3,))
+
+    def test_failed_send_calls_off_the_last_hum(self):
+        self.send(0.0, 0.2)
+        self.voice.t3.call.side_effect = dictate.T3Error("down")
+        with patch.object(dictate, "log"), patch.object(dictate, "notify_segment"):
+            self.voice.send("Hi.", thread="thread")
+        (timer,) = self.timers
+        timer.cancel.assert_called_once()
+
+    def play(self, humming):
+        player = Mock()
+        with (
+            patch.object(dictate.Speaker, "start_player", return_value=player),
+            patch.object(self.voice, "humming", side_effect=humming),
+            patch.object(dictate, "log"),
+        ):
+            self.voice.hum(1)
+        return player
+
+    def test_plays_one_swell_faded_out(self):
+        player = self.play(lambda sent: True)
+        self.assertEqual(player.stdin.write.call_count, int(dictate.WORKING_SWELL * 10))
+        last = np.frombuffer(player.stdin.write.call_args.args[0], dtype="<i2")
+        self.assertEqual(last[-1], 0)
+        player.stdin.close.assert_called_once()
+
+    def test_speech_stops_it_with_a_fade(self):
+        player = self.play([True, True, True, False])
+        self.assertEqual(player.stdin.write.call_count, 3)
+        last = np.frombuffer(player.stdin.write.call_args.args[0], dtype="<i2")
+        self.assertEqual(last[-1], 0)
+        player.stdin.close.assert_called_once()
+
+    def test_called_off_plays_nothing(self):
+        with patch.object(dictate.Speaker, "start_player") as start:
+            self.play([False])
+            start.assert_not_called()
+
+    def assert_off(self):
+        self.assertFalse(self.voice.humming(1))
+
+    def test_humming(self):
+        self.assertTrue(self.voice.humming(1))
+
+    def test_off_when_the_turn_is_over(self):
+        self.voice.active = False
+        self.assert_off()
+
+    def test_off_after_a_newer_send(self):
+        self.voice.sent = 2
+        self.assert_off()
+
+    def test_off_while_reading_or_recording(self):
+        self.voice.speaker.busy = True
+        self.assert_off()
+        self.voice.speaker.busy = False
+        self.voice.speaker.held = ("reply",)
+        self.assert_off()
+        self.voice.speaker.held = None
+        with patch.object(dictate, "recording", True):
+            self.assert_off()
+
+    def test_off_by_sound_cue_settings(self):
+        for key in ("soundCues", "readAloud"):
+            with patch.dict(self.settings, {key: False}):
+                self.assert_off()
 
 
 if __name__ == "__main__":
