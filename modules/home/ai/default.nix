@@ -386,10 +386,10 @@ in
       # gets the instructions too; their first lines tell it to ignore them.
       #
       # TODO: The instructions launch task threads with t3_thread_launch and
-      # wait on each in a background subagent, because T3's delegate_task
-      # refuses a local child in another project (the coordinator project
-      # holds no code), and a launched thread never wakes its launcher: only
-      # delegate_task children do.
+      # wait on each in a delegate_task child in this project, because T3's
+      # delegate_task refuses a local child in another project (the
+      # coordinator project holds no code), and a launched thread never wakes
+      # its launcher: only delegate_task children do.
       # https://github.com/pingdotgg/t3code/issues/30329, still open on T3
       # Code 0.1.12 as of 2026-12. Drop the background wait and switch the
       # instructions to delegate_task with target.projectId once T3 ships

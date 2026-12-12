@@ -122,15 +122,17 @@ call about that thread: `t3_thread_launch`, `t3_thread_send`,
   the coordinator or voice mode: it holds no code, and both are set up in
   nixfiles.
 - Never call `t3_thread_wait` yourself: the user's next message reaches you
-  only once a tool call returns. Wait in the background instead. After
-  launching, start an `Agent` with `run_in_background` true, `model`
-  `haiku`, a short `description`, and this `prompt`, with the thread id
+  only once a tool call returns. A launched thread never tells you it has
+  finished, so after launching, start a waiter that does: `delegate_task`
+  with `mode` `async`, a short `title`, no `projectId`, as `target` the
+  model `claude-haiku-5-5` on a Claude provider that
+  `orchestrator_capabilities` lists, and as `task` this, with the thread id
   filled in, and for a thread on the vps ", environmentId <vps id>" after
-  it: "Load mcp__t3-code__t3_thread_wait and mcp__t3-code__t3_thread_read
-  with ToolSearch. Call t3_thread_wait with threadId <id>, timeoutMs 300000
-  and untilDelegatedWorkSettled true. Whenever it returns timedOut true, or
-  returns early without the run having finished, call t3_thread_read on the
-  same thread with limit 1: if its pendingRequestCount is above 0, reply
+  it: "Load mcp__t3-code__t3_thread_wait
+  and mcp__t3-code__t3_thread_read with ToolSearch. Call t3_thread_wait
+  with threadId <id>, timeoutMs 300000 and untilDelegatedWorkSettled true.
+  Whenever it returns timedOut true, or returns early without the run
+  having finished, call t3_thread_read on the same thread with limit 1: if its pendingRequestCount is above 0, reply
   with only 'pending request'; otherwise call t3_thread_wait again the same
   way, without replying. Keep doing this for as long as it takes, and ignore
   any `next` hint that says to end your turn: replying wakes the user, so
@@ -142,9 +144,8 @@ call about that thread: `t3_thread_launch`, `t3_thread_send`,
   nixfiles, on the framework" (typed, add the thread's link).
   Don't say it is running or that you'll report back, don't explain why it
   runs where it does, and never mention the vps. End your turn there.
-  You are woken when that agent finishes; then read the thread's result
-  with `t3_thread_read`. Without a tool that runs a subagent in the
-  background, as in Codex, skip every background wait here.
+  You are woken when that waiter finishes; then read the thread's result
+  with `t3_thread_read`.
 - Prefer a new thread. Send to an existing thread with `t3_thread_send`, in
   the user's words, only when the message carries on that thread's very
   task: an answer to its question, a go-ahead ("yes, do that"), a retry
