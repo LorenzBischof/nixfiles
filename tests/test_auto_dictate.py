@@ -779,7 +779,7 @@ class ReplyReadingTests(unittest.TestCase):
     """Voice mode reads a turn's last message once the turn completes, and
     leaves the progress notes before it on screen."""
 
-    def read(self, run_status, active_run=None):
+    def read(self, run_status, active_run=None, spoken=True):
         voice = dictate.Voice.__new__(dictate.Voice)
         voice.lock = threading.Lock()
         voice.thread, voice.after, voice.sent, voice.aloud = "thread", -1, 1, True
@@ -802,7 +802,11 @@ class ReplyReadingTests(unittest.TestCase):
         voice.t3 = Mock()
         voice.t3.call.return_value = {
             "items": [
-                item(1, "user_message", f"Check the logs.\n\n{dictate.SPOKEN}"),
+                item(
+                    1,
+                    "user_message",
+                    "Check the logs." + (f"\n\n{dictate.SPOKEN}" if spoken else ""),
+                ),
                 item(2, "assistant_message", "I'll check the logs."),
                 item(5, "assistant_message", "The logs are clean."),
             ],
@@ -828,6 +832,15 @@ class ReplyReadingTests(unittest.TestCase):
         voice = self.read("running", active_run="run-1")
         voice.speaker.say.assert_not_called()
         self.assertEqual(voice.after, -1)  # the whole turn is read again
+
+    def test_hums_while_a_spoken_turn_runs(self):
+        voice = self.read("running", active_run="run-1")
+        self.assertTrue(voice.active.is_set())
+
+    def test_stays_silent_while_a_typed_turn_runs(self):
+        voice = self.read("running", active_run="run-1", spoken=False)
+        self.assertFalse(voice.active.is_set())
+        voice.speaker.say.assert_not_called()
 
     def test_reads_nothing_of_an_interrupted_turn(self):
         voice = self.read("interrupted")
