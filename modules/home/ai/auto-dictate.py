@@ -232,13 +232,14 @@ DUCK_GAIN = 0.8  # about 2 dB down while the live voice check is pending
 DUCK_TRIES = 4  # gain lookups or writes before the ducking gives up on a reply
 POLL_RUNNING = 0.3  # seconds between reads of the thread while it works...
 POLL_IDLE = 2.0  # ...and otherwise, for what a finished background task adds
-# While the agent runs a turn and nothing is read aloud, a soft hum says it
-# is on it: WORKING_HZ and its octave at a third, swelling between 30% and
-# 100% of WORKING_LEVEL every WORKING_SWELL seconds. Chosen by ear 2026-12-10.
+# When the agent still runs a spoken turn WORKING_WAIT seconds after its
+# chime, a soft hum, once, says it is on it: WORKING_HZ and its octave at a
+# third, swelling between 30% and 100% of WORKING_LEVEL over WORKING_SWELL
+# seconds. Sound chosen by ear 2026-12-10.
+WORKING_WAIT = 8.0
 WORKING_HZ = 220
-WORKING_SWELL = 2.0  # whole cycles of both tones, so the loop is seamless
+WORKING_SWELL = 2.0
 WORKING_LEVEL = 0.07
-WORKING_DELAY = 0.5  # silence first, so the hum never lands on the sent chime
 WORKING_FADE = 0.3  # in at the start; out over one piece, 0.1 s, at the end
 # The sent chime falling: a message failed to send, or in a coordinator
 # thread the user's speech, close by, was skipped (unsure, too short, not
@@ -1579,7 +1580,8 @@ class Voice:
     message stay silent. The reply is a turn's last assistant message; the
     ones before it are progress notes ("I'll check the logs") that T3
     collapses under the reply, so they stay on screen only. A chime
-    says a message is going; a soft hum, that the agent is running a turn.
+    says a message is going; a soft hum, WORKING_WAIT later, that the
+    agent is still running its turn.
     A message within RESTART of the last one to the thread restarts its turn.
 
     Speech holds the reading after a voice profile match. If the segment
@@ -1602,7 +1604,8 @@ class Voice:
         # idle while background tasks run, which T3 won't restart; running
         # doesn't; active (for the hum) also leaves out waiting on a thread.
         self.working = self.running = False
-        self.active = threading.Event()  # the hum waits on it
+        self.active = False
+        self.hum_timer = None  # the last send's, for its hum
         self.fresh = set()  # titles whose next message starts a fresh session
         self.last = None  # (thread, the end of its speech) of the last message
         self.reply = ""  # the reply read last, all of it, for "repeat that"
@@ -1616,70 +1619,57 @@ class Voice:
         # after its idle poll, and waits for the first.
         self.sent_event = threading.Event()
         threading.Thread(target=self.read, daemon=True).start()
-        threading.Thread(target=self.hum, daemon=True).start()
 
-    def hum(self):
-        """Play the working hum while the agent runs a turn and nothing else
-        plays: one stream for as long as that lasts, written 0.1 s at a time
-        into a pipe that holds little more, so it stops within 0.25 s, faded
-        out rather than cut, which would click."""
+    def hum(self, sent):
+        """Play the working hum once, for the send numbered `sent`, if the
+        agent still runs its turn and nothing else plays. It is written 0.1 s
+        at a time into a pipe that holds little more, so speech or a reading
+        starting stops it within 0.25 s, faded out rather than cut, which
+        would click."""
+        if not self.humming(sent):
+            log("  voice: hum called off")
+            return
         rate = 16000
         t = np.arange(int(rate * WORKING_SWELL)) / rate
         swell = 0.65 + 0.35 * np.sin(2 * np.pi * t / WORKING_SWELL)
         wave_ = np.sin(2 * np.pi * WORKING_HZ * t) + 0.3 * np.sin(
             4 * np.pi * WORKING_HZ * t
         )
-        loop = wave_ / 1.3 * swell * WORKING_LEVEL
+        fade_in = np.minimum(1, t / WORKING_FADE)
+        shot = wave_ / 1.3 * swell * WORKING_LEVEL * fade_in
         step = rate // 10
-        pieces = [loop[i : i + step] for i in range(0, len(loop), step)]
-        delay = np.zeros(int(rate * WORKING_DELAY))
-        fade_in = np.minimum(
-            1, np.arange(int(rate * WORKING_FADE)) / (rate * WORKING_FADE)
-        )
         fade_out = np.linspace(1, 0, step)
 
         def pcm(samples):
             return (samples * 32767).astype("<i2").tobytes()
 
-        player, i = None, 0
-        while True:
-            if player is None:
-                self.active.wait()  # no turn running: nothing to hum for
-            on = (
-                self.active.is_set()
-                and settings["readAloud"]
-                and settings["soundCues"]
-                and not args.dry_run
-                and not recording
-                and not self.speaker.busy
-                and self.speaker.held is None
-            )
-            try:
-                if not on:
-                    if player is not None:
-                        player.stdin.write(pcm(pieces[i] * fade_out))
-                        player.stdin.close()
-                        threading.Thread(target=player.wait, daemon=True).start()
-                        player = None
-                    time.sleep(0.1)
-                    continue
-                if player is None:
-                    player = Speaker.start_player(rate, 4096, "auto-dictate-working")
-                    i, faded = 0, 0
-                    player.stdin.write(pcm(delay))  # blocks while the pipe is full
-                piece = pieces[i]
-                if faded < len(fade_in):
-                    ramp = fade_in[faded : faded + len(piece)]
-                    piece = piece * np.pad(
-                        ramp, (0, len(piece) - len(ramp)), constant_values=1
-                    )
-                    faded += len(piece)
-                player.stdin.write(pcm(piece))
+        player = Speaker.start_player(rate, 4096, "auto-dictate-working")
+        try:
+            for i in range(0, len(shot), step):
+                piece = shot[i : i + step]
+                last = i + step >= len(shot)
+                if last or not self.humming(sent):
+                    player.stdin.write(pcm(piece * fade_out))
+                    break
+                player.stdin.write(pcm(piece))  # blocks while the pipe is full
                 player.stdin.flush()
-            except (BrokenPipeError, ValueError):
-                player = None
-                continue
-            i = (i + 1) % len(pieces)
+            player.stdin.close()
+        except (BrokenPipeError, ValueError):
+            pass
+        player.wait()
+
+    def humming(self, sent):
+        """Whether the hum for send `sent` may (still) play."""
+        return (
+            self.sent == sent
+            and self.active
+            and settings["readAloud"]
+            and settings["soundCues"]
+            and not args.dry_run
+            and not recording
+            and not self.speaker.busy
+            and self.speaker.held is None
+        )
 
     def wait(self, limit=180):
         """With --file: wait for the reply to be read before exiting."""
@@ -1741,8 +1731,13 @@ class Voice:
 
         The chime plays first, not once T3 has the message: its round trip
         took 0.17s median and 0.74s p90 over 2026-12-03..10, longer than
-        transcribing. A failure gets WARN_NOTES after it, and a notice."""
+        transcribing. A failure gets WARN_NOTES after it, and a notice.
+        The working hum is timed from the chime too, and each chime calls
+        off the last one's."""
         self.speaker.cue()
+        chimed = time.monotonic()
+        if self.hum_timer is not None:
+            self.hum_timer.cancel()
         try:
             if thread is None:
                 thread = self.find(title)
@@ -1792,6 +1787,12 @@ class Voice:
             self.sent += 1
             self.thread, self.spoken, self.aloud = thread, set(), True
             self.after = last[-1]["position"] if last else -1
+            sent = self.sent
+        self.hum_timer = threading.Timer(
+            chimed + WORKING_WAIT - time.monotonic(), self.hum, (sent,)
+        )
+        self.hum_timer.daemon = True
+        self.hum_timer.start()
         self.sent_event.set()
         log(f"  voice: following {thread}")
         self.complained = None
@@ -1861,7 +1862,7 @@ class Voice:
                 info = result["thread"]
                 status = info["status"]
             except (T3Error, LookupError, TypeError, ValueError) as e:
-                self.active.clear()  # no hum for a thread it can't see
+                self.active = False  # no hum for a thread it can't see
                 self.complain(e)
                 time.sleep(POLL_IDLE)
                 continue
@@ -1903,12 +1904,14 @@ class Voice:
                     done, done_aloud = item["position"], aloud
             # The hum, like the reading, is for turns the user spoke: after a
             # typed message (or one from another thread) it stays silent.
-            if self.running and aloud and not info.get("blockedOnThreadWait"):
-                self.active.set()
-            else:
-                self.active.clear()
+            # A read begun before the last send may predate its turn.
             with self.lock:
-                if self.thread == thread and self.sent == sent and done != after:
+                current = self.thread == thread and self.sent == sent
+                if current:
+                    self.active = (
+                        self.running and aloud and not info.get("blockedOnThreadWait")
+                    )
+                if current and done != after:
                     self.after, self.aloud = done, done_aloud
             self.sent_event.wait(
                 POLL_RUNNING
