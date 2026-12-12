@@ -206,6 +206,16 @@ in
         replies are read aloud.
       '';
     };
+    languageProbe = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = ''
+        A linear probe on Parakeet's encoder output averaged over time (see
+        LanguageProbe in auto-dictate.py) whose score of how English each
+        segment sounds is logged beside Parakeet's confidence. Only logged:
+        no segment is typed or dropped by it.
+      '';
+    };
     voice.enable = lib.mkEnableOption ''
       voice mode: while T3 Code shows a coordinator thread, what is said is
       sent to it and the replies are read aloud. Needs
@@ -371,6 +381,9 @@ in
             "--segments=%S/auto-dictate/segments"
             "--settings=${lib.escapeShellArg config.my.programs.autoDictate.settingsFile}"
           ]
+          ++ lib.optional (
+            config.my.programs.autoDictate.languageProbe != null
+          ) "--language-probe=${config.my.programs.autoDictate.languageProbe}"
           ++ lib.optionals voiceCfg.enable [
             "--coordinator-project=${lib.escapeShellArg coordinatorCfg.project}"
             "--tts=${kokoroVoice}"
