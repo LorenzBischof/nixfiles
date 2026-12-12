@@ -25,7 +25,9 @@ A segment is typed only if
   says so (langid weighs letters, which takes many words);
 - no other app records the microphone (a call, voxtype's own dictation).
 A lone word other than LONE_WORDS is held and judged with what follows, as
-is a segment Smart Turn said is unfinished that can't be typed alone yet.
+is a segment Smart Turn said is unfinished that can't be typed alone yet,
+unless it is clearly another language (MIN_FOREIGN): held, the user's German
+would be transcribed again with each segment that follows it.
 
 Only typed text, the user's English, is logged as it is, for
 dictation-replacements; any other as digest(). A live segment not typed gets
@@ -150,6 +152,10 @@ LANGUAGES = (
     "bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk".split()
 )
 MIN_CONFIDENCE = 0.8
+# Unfinished text langid is this sure is another language is dropped, not
+# held for what follows: the user's English never came near it (at most es
+# 0.54 over 180 typed segments, 2026-12-12), their German comes out at 1.00.
+MIN_FOREIGN = 0.99
 MIN_WORDS = 2  # a single word is too easily misheard as English...
 # ...except these, replies to an agent's question. Parakeet's confidence can't
 # stand in for the list: it is as sure of a lone foreign word as of English.
@@ -2135,6 +2141,15 @@ def is_english(text, identifier, vocabulary):
     return english, f"{lang} {confidence:.2f}, {unknown} unknown words"
 
 
+def foreign(text, identifier, vocabulary):
+    """The language the text clearly is, if not English, as "de 1.00"."""
+    if len(WORD.findall(text)) <= SHORT_WORDS or not unknown_words(text, vocabulary):
+        return None
+    lang, confidence = identifier.classify(text)
+    if lang == "en" or confidence < MIN_FOREIGN:
+        return None
+    return f"{lang} {confidence:.2f}"
+
 
 def judge(
     audio,
@@ -2261,6 +2276,11 @@ def judge(
     def skip(why, result):
         # Up to MAX_SEGMENT, as one segment held through the pauses would be.
         if unfinished and len(audio) < MAX_SEGMENT * FRAME:
+            # Clearly another language, it won't turn English with what
+            # follows, and held it would keep the worker on it: skipped as
+            # finished text would be, and what follows is judged on its own.
+            if lang := foreign(whole, identifier, vocabulary):
+                return verdict("skipped", f"{why}, clearly {lang}", result)
             return verdict("held", f"unfinished, {why}", ("", words, True, None))
         return verdict("skipped", why, result)
 

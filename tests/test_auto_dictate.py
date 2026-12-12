@@ -516,6 +516,7 @@ class DuckVolumeTests(unittest.TestCase):
 
 
 ENGLISH = "this is a test of dictation".split()
+GERMAN = "ich habe heute leider keine zeit".split()
 
 
 class Transcribe:
@@ -552,7 +553,8 @@ class Listener:
 
 class Identifier:
     def classify(self, text):
-        return "en", 0.99
+        german = set(dictate.WORD.findall(text.lower())) & set(GERMAN)
+        return ("de", 1.0) if german else ("en", 0.99)
 
 
 class JudgeTests(unittest.TestCase):
@@ -596,7 +598,7 @@ class JudgeTests(unittest.TestCase):
 
     def test_user_transcribed_once_similar_reused(self):
         listener = Listener(0.6)
-        out, t, reports = self.judge(listener)
+        _, t, reports = self.judge(listener)
         self.assertEqual(t.sent, [32000])
         self.assertEqual(listener.similar_calls, 1)
         self.assertEqual(listener.passed, [0.6])
@@ -604,13 +606,13 @@ class JudgeTests(unittest.TestCase):
 
     def test_profile_switched_off_still_transcribes(self):
         listener = Listener(0.1)
-        out, t, reports = self.judge(listener, voice_profile=False)
+        _, t, reports = self.judge(listener, voice_profile=False)
         self.assertEqual(t.sent, [32000])
         self.assertEqual(listener.similar_calls, 0)
         self.assertEqual(reports[0][0], "typed")
 
     def test_no_profile_transcribes(self):
-        out, t, reports = self.judge(Listener(None, profile=False))
+        _, t, reports = self.judge(Listener(None, profile=False))
         self.assertEqual(t.sent, [32000])
         self.assertEqual(reports[0][0], "typed")
 
@@ -621,6 +623,36 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(listener.similar_calls, 0)
         self.assertIsNone(out[0])
         self.assertEqual(reports[0][:2], ("skipped", "voice profile 0.10"))
+
+    def test_unfinished_german_dropped_not_held(self):
+        out, _, reports = self.judge(Listener(0.6), Transcribe(GERMAN), unfinished=True)
+        self.assertIsNone(out[0])
+        self.assertFalse(out[2])
+        self.assertEqual(reports[0][0], "skipped")
+        self.assertTrue(reports[0][1].endswith("clearly de 1.00"))
+
+    def test_unsure_unfinished_german_dropped_utterance_left_open(self):
+        transcribe = Transcribe(GERMAN)
+        transcribe.receive = lambda: (
+            "Ich habe heute leider keine zeit.",
+            [{"text": w, "t0": 0, "t1": 90, "p": 0.5} for w in GERMAN],
+        )
+        out, _, reports = self.judge(Listener(0.6), transcribe, unfinished=True)
+        self.assertEqual(out[:3], ("", out[1], False))
+        self.assertEqual(reports[0][0], "skipped")
+
+    def test_unfinished_short_text_still_held(self):
+        out, _, reports = self.judge(
+            Listener(0.6), Transcribe(["ich", "habe"]), unfinished=True
+        )
+        self.assertTrue(out[2])
+        self.assertEqual(reports[0][0], "held")
+
+    def test_finished_german_skipped_as_before(self):
+        out, _, reports = self.judge(Listener(0.6), Transcribe(GERMAN))
+        self.assertIsNone(out[0])
+        self.assertEqual(reports[0][0], "skipped")
+        self.assertNotIn("clearly", reports[0][1])
 
 
 if __name__ == "__main__":
