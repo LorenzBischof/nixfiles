@@ -29,9 +29,23 @@ let
   # least sure token as "p", which auto-dictate judges and logs. Ours alone,
   # not offered upstream as of 2026-12. Drop once voxtype's worker reports it,
   # or auto-dictate stops using it.
+  #
+  # TODO: transcribe.cpp keeps Parakeet's encoder output to itself. Our patch
+  # to it averages, over time, the host copy the decoder reads anyway, and
+  # voxtype-encoder-mean.patch has the worker send that when auto-dictate
+  # asks, for its language score. Ours alone, no upstream issue as of
+  # 2026-12. Drop once both expose it, or auto-dictate stops scoring language.
   stockGgufWorker = inputs.voxtype.packages.${system}.gguf-worker-vulkan;
   ggufWorker = stockGgufWorker.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ./voxtype-word-confidence.patch ];
+    patches = (old.patches or [ ]) ++ [
+      ./voxtype-word-confidence.patch
+      ./voxtype-encoder-mean.patch
+    ];
+    # transcribe-cpp comes vendored from crates.io: patched in the writable
+    # copy cargoSetupHook makes, whose checksums list no files.
+    postPatch = (old.postPatch or "") + ''
+      patch -d "$cargoDepsCopy" -p1 < ${./transcribe-cpp-encoder-mean.patch}
+    '';
     # Its tests rebuild the whole crate for little: the patch's own is a
     # one-line minimum.
     doCheck = false;
