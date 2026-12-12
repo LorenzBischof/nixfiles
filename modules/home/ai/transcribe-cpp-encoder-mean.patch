@@ -1,0 +1,105 @@
+diff -ruN a/transcribe-cpp-0.2.3/src/session.rs b/transcribe-cpp-0.2.3/src/session.rs
+--- a/transcribe-cpp-0.2.3/src/session.rs
++++ b/transcribe-cpp-0.2.3/src/session.rs
+@@ -143,6 +143,26 @@
+         unsafe { sys::transcribe_was_truncated(self.ptr) }
+     }
+ 
++    /// Parakeet's encoder output for the last `run`, averaged over time: one
++    /// value per encoder channel. `None` for other families, and after a
++    /// batch, a stream or a run that failed before the encoder finished.
++    pub fn parakeet_encoder_mean(&self) -> Option<Vec<f32>> {
++        extern "C" {
++            fn transcribe_parakeet_encoder_mean(
++                session: *const sys::transcribe_session,
++                out: *mut f32,
++                n: std::os::raw::c_int,
++            ) -> std::os::raw::c_int;
++        }
++        let n = unsafe { transcribe_parakeet_encoder_mean(self.ptr, std::ptr::null_mut(), 0) };
++        if n <= 0 {
++            return None;
++        }
++        let mut mean = vec![0.0f32; n as usize];
++        unsafe { transcribe_parakeet_encoder_mean(self.ptr, mean.as_mut_ptr(), n) };
++        Some(mean)
++    }
++
+     /// Transcribe one buffer of 16 kHz mono float32 PCM in `[-1, 1]`.
+     ///
+     /// On an aborted or truncated decode the partial transcript is preserved
+diff -ruN a/transcribe-cpp-sys-0.2.3/src/arch/parakeet/model.cpp b/transcribe-cpp-sys-0.2.3/src/arch/parakeet/model.cpp
+--- a/transcribe-cpp-sys-0.2.3/src/arch/parakeet/model.cpp
++++ b/transcribe-cpp-sys-0.2.3/src/arch/parakeet/model.cpp
+@@ -1321,6 +1321,21 @@
+     pc->enc_host.resize(static_cast<size_t>(d_enc) * static_cast<size_t>(T_enc));
+     ggml_backend_tensor_get(eb.out, pc->enc_host.data(), 0, pc->enc_host.size() * sizeof(float));
+ 
++    // Its mean over time, from the copy the decoder reads anyway: one
++    // pass over T_enc * d_enc floats on the host, no second encode.
++    if (mt == nullptr) {
++        pc->enc_mean.assign(static_cast<size_t>(d_enc), 0.0f);
++        for (int t = 0; t < T_enc; ++t) {
++            const float * row = pc->enc_host.data() + static_cast<size_t>(t) * static_cast<size_t>(d_enc);
++            for (int i = 0; i < d_enc; ++i) {
++                pc->enc_mean[static_cast<size_t>(i)] += row[i];
++            }
++        }
++        for (float & v : pc->enc_mean) {
++            v /= static_cast<float>(T_enc);
++        }
++    }
++
+     // Prompt-conditioned models: eb.out is the post-prompt tensor
+     // ("dec.enc_out_prompted"); also read back the pre-prompt final_out
+     // as "dec.enc_out" so both reference dump names match.
+@@ -1360,6 +1375,7 @@
+     }
+ 
+     pc->clear_result();
++    pc->enc_mean.clear();
+ 
+     // Multitalker bundle: diarize=ON routes through the embedded-sortformer
+     // orchestrator (per-speaker passes + merged speaker-tagged result).
+@@ -1643,6 +1659,7 @@
+         return TRANSCRIBE_ERR_INVALID_ARG;
+     }
+     auto * pc = static_cast<ParakeetSession *>(session);
++    pc->enc_mean.clear();
+     auto * pm = static_cast<ParakeetModel *>(pc->model);
+     if (pm == nullptr || pm->plan.scheduler_list.empty() || !pm->mel.has_value()) {
+         return TRANSCRIBE_ERR_INVALID_ARG;
+@@ -3385,3 +3402,18 @@
+     p->chunk_ms = -1;
+     p->right_ms = -1;
+ }
++
++// The last single-shot run's encoder output averaged over time. Copies up
++// to n floats into out and returns d_enc, or 0 when the session is not
++// Parakeet's or its last run was no single-shot run that succeeded as far as
++// the encoder.
++extern "C" int transcribe_parakeet_encoder_mean(const struct transcribe_session * session, float * out, int n) {
++    if (session == nullptr || session->model == nullptr || session->model->arch != &transcribe::parakeet::arch) {
++        return 0;
++    }
++    const auto & mean = static_cast<const transcribe::parakeet::ParakeetSession *>(session)->enc_mean;
++    if (out != nullptr && n > 0) {
++        std::copy_n(mean.begin(), std::min(mean.size(), static_cast<size_t>(n)), out);
++    }
++    return static_cast<int>(mean.size());
++}
+diff -ruN a/transcribe-cpp-sys-0.2.3/src/arch/parakeet/parakeet.h b/transcribe-cpp-sys-0.2.3/src/arch/parakeet/parakeet.h
+--- a/transcribe-cpp-sys-0.2.3/src/arch/parakeet/parakeet.h
++++ b/transcribe-cpp-sys-0.2.3/src/arch/parakeet/parakeet.h
+@@ -248,6 +248,11 @@
+     std::vector<float>    enc_host;
+     std::vector<TdtToken> raw_tokens;
+ 
++    // The single-shot run's encoder output averaged over time, d_enc
++    // floats; empty after any other run. Read by
++    // transcribe_parakeet_encoder_mean.
++    std::vector<float>    enc_mean;
++
+     // Multitalker bundle scratch: streaming-diarizer AOSC/FIFO state for
+     // the embedded sortformer forward (diarize=ON runs only).
+     transcribe::sortformer::DiarStreamScratch diar_scratch;

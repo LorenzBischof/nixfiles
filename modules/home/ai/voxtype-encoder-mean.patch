@@ -1,0 +1,119 @@
+diff --git a/crates/gguf-worker/src/main.rs b/crates/gguf-worker/src/main.rs
+index bdd9dd5..ec895d5 100644
+--- a/crates/gguf-worker/src/main.rs
++++ b/crates/gguf-worker/src/main.rs
+@@ -56,6 +56,7 @@ pub(crate) trait Transcriber {
+         Ok(Reply {
+             text: self.transcribe(samples)?,
+             words: Vec::new(),
++            encoder_mean: None,
+         })
+     }
+ }
+@@ -66,6 +67,9 @@ pub(crate) trait Transcriber {
+ pub(crate) struct Reply {
+     pub text: String,
+     pub words: Vec<(String, i64, i64, Option<f32>)>,
++    /// The encoder's output averaged over time, when the caller asked for
++    /// it (`VOXTYPE_GGUF_ENCODER_MEAN=1`) and the model gives one.
++    pub encoder_mean: Option<Vec<f32>>,
+ }
+ 
+ impl Reply {
+@@ -88,6 +92,9 @@ impl Reply {
+                 })
+                 .collect();
+         }
++        if let Some(mean) = &self.encoder_mean {
++            line["encoder_mean"] = serde_json::json!(mean);
++        }
+         line
+     }
+ }
+@@ -222,6 +229,7 @@ mod tests {
+         let plain = Reply {
+             text: "Hello there.".into(),
+             words: Vec::new(),
++            encoder_mean: None,
+         };
+         assert_eq!(
+             plain.to_json(),
+@@ -233,13 +241,14 @@ mod tests {
+                 ("Hello".into(), 320, 560, None),
+                 ("there.".into(), 600, 980, Some(0.5)),
+             ],
++            encoder_mean: Some(vec![0.25, -1.0]),
+         };
+         assert_eq!(
+             timed.to_json(),
+             serde_json::json!({ "ok": true, "text": "Hello there.", "words": [
+                 { "text": "Hello", "t0": 320, "t1": 560 },
+                 { "text": "there.", "t0": 600, "t1": 980, "p": 0.5 },
+-            ]})
++            ], "encoder_mean": [0.25, -1.0] })
+         );
+     }
+ 
+diff --git a/crates/gguf-worker/src/parakeet.rs b/crates/gguf-worker/src/parakeet.rs
+index c3ebc5a..f143332 100644
+--- a/crates/gguf-worker/src/parakeet.rs
++++ b/crates/gguf-worker/src/parakeet.rs
+@@ -26,6 +26,10 @@ pub struct ParakeetGgufTranscriber {
+     max_window: usize,
+     /// Audio shared between consecutive windows, in samples.
+     window_overlap: usize,
++    /// Whether each reply carries the encoder's output averaged over time,
++    /// for the caller's own classifier. Off unless it sets
++    /// `VOXTYPE_GGUF_ENCODER_MEAN=1`, so voxtype's replies stay as they were.
++    encoder_mean: bool,
+ }
+ 
+ impl ParakeetGgufTranscriber {
+@@ -65,6 +69,7 @@ impl ParakeetGgufTranscriber {
+             session,
+             max_window: (config.max_window_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
+             window_overlap: (config.window_overlap_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
++            encoder_mean: std::env::var_os("VOXTYPE_GGUF_ENCODER_MEAN").is_some_and(|v| v == "1"),
+         })
+     }
+ }
+@@ -83,6 +88,7 @@ impl Transcriber for ParakeetGgufTranscriber {
+             return Ok(Reply {
+                 text: String::new(),
+                 words: Vec::new(),
++                encoder_mean: None,
+             });
+         }
+         let mut session = self.session.lock()?;
+@@ -95,6 +101,8 @@ impl Transcriber for ParakeetGgufTranscriber {
+         // grows with the square of the input length and a long recording
+         // can exhaust the GPU. Window it exactly as the ONNX path does.
+         let mut words = Vec::new();
++        // A windowed pass has none: one mean per window, not the clip's.
++        let mut encoder_mean = None;
+         let text = if self.max_window > 0 && samples.len() > self.max_window {
+             let spans = window::windows(samples.len(), self.max_window, self.window_overlap);
+             tracing::info!(
+@@ -113,6 +121,9 @@ impl Transcriber for ParakeetGgufTranscriber {
+         } else {
+             let transcript = gguf::run(&mut session, samples, &options)?;
+             words = word_times(&transcript.words, &transcript.tokens);
++            if self.encoder_mean {
++                encoder_mean = session.parakeet_encoder_mean();
++            }
+             transcript.text.trim().to_string()
+         };
+ 
+@@ -121,7 +132,11 @@ impl Transcriber for ParakeetGgufTranscriber {
+             samples.len() as f32 / SAMPLE_RATE as f32,
+             start.elapsed().as_secs_f32()
+         );
+-        Ok(Reply { text, words })
++        Ok(Reply {
++            text,
++            words,
++            encoder_mean,
++        })
+     }
+ }
+ 
