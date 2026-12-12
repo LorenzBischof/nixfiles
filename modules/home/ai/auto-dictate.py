@@ -1867,10 +1867,6 @@ class Voice:
                 continue
             self.running = status in ("preparing", "queued", "starting", "running")
             self.working = working = self.running or status == "waiting"
-            if self.running and not info.get("blockedOnThreadWait"):
-                self.active.set()
-            else:
-                self.active.clear()
             # A turn's reply is its last assistant message, known only once
             # the turn is over: until then each message may yet be followed
             # by a tool call, which makes it a progress note. A turn that
@@ -1905,6 +1901,12 @@ class Voice:
                 settled = settled and over and item["status"] != "running"
                 if settled:
                     done, done_aloud = item["position"], aloud
+            # The hum, like the reading, is for turns the user spoke: after a
+            # typed message (or one from another thread) it stays silent.
+            if self.running and aloud and not info.get("blockedOnThreadWait"):
+                self.active.set()
+            else:
+                self.active.clear()
             with self.lock:
                 if self.thread == thread and self.sent == sent and done != after:
                     self.after, self.aloud = done, done_aloud
