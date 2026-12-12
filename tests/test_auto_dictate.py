@@ -775,5 +775,65 @@ class UtteranceTests(unittest.TestCase):
         )
 
 
+class ReplyReadingTests(unittest.TestCase):
+    """Voice mode reads a turn's last message once the turn completes, and
+    leaves the progress notes before it on screen."""
+
+    def read(self, run_status, active_run=None):
+        voice = dictate.Voice.__new__(dictate.Voice)
+        voice.lock = threading.Lock()
+        voice.thread, voice.after, voice.sent, voice.aloud = "thread", -1, 1, True
+        voice.spoken, voice.reply = set(), ""
+        voice.active = threading.Event()
+        voice.speaker = Mock()
+        voice.sent_event = Mock()
+        voice.sent_event.wait.side_effect = StopIteration  # one pass only
+
+        def item(position, kind, text, status="completed"):
+            return {
+                "position": position,
+                "itemId": f"item-{position}",
+                "runId": "run-1",
+                "type": kind,
+                "status": status,
+                "text": text,
+            }
+
+        voice.t3 = Mock()
+        voice.t3.call.return_value = {
+            "items": [
+                item(1, "user_message", f"Check the logs.\n\n{dictate.SPOKEN}"),
+                item(2, "assistant_message", "I'll check the logs."),
+                item(5, "assistant_message", "The logs are clean."),
+            ],
+            "hasMore": False,
+            "thread": {
+                "status": "running" if active_run else "completed",
+                "activeRunId": active_run,
+            },
+            "recentRuns": [{"runId": "run-1", "status": run_status}],
+        }
+        with self.assertRaises(StopIteration):
+            voice.read()
+        return voice
+
+    def test_reads_only_the_last_message_of_a_completed_turn(self):
+        voice = self.read("completed")
+        voice.speaker.say.assert_called_once_with(
+            "The logs are clean.", reply=(1, "item-5")
+        )
+        self.assertEqual(voice.after, 5)
+
+    def test_reads_nothing_while_the_turn_runs(self):
+        voice = self.read("running", active_run="run-1")
+        voice.speaker.say.assert_not_called()
+        self.assertEqual(voice.after, -1)  # the whole turn is read again
+
+    def test_reads_nothing_of_an_interrupted_turn(self):
+        voice = self.read("interrupted")
+        voice.speaker.say.assert_not_called()
+        self.assertEqual(voice.after, 5)
+
+
 if __name__ == "__main__":
     unittest.main()
