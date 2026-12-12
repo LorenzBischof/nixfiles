@@ -1,8 +1,12 @@
 """Playback tests with simulated inference and a PipeWire volume backend."""
 
+import copy
 import importlib.util
+import json
+import math
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -503,6 +507,278 @@ class DuckVolumeTests(unittest.TestCase):
         ):
             ducking.run()
         self.assertAlmostEqual(gains["second"], dictate.DUCK_GAIN)
+
+
+class FakePipeWire:
+    """Nodes as pw-dump lists them, whose Props volume set_gain changes."""
+
+    def __init__(self):
+        self.nodes = {}  # id -> node
+        self.fail = None  # "before" or "after" applying, for the next write
+        self.writes = []
+
+    def add(self, id, serial, name, volume=1.0, **props):
+        self.nodes[id] = {
+            "id": id,
+            "type": "PipeWire:Interface:Node",
+            "info": {
+                "props": {
+                    "object.serial": serial,
+                    "node.name": name,
+                    "media.class": "Stream/Output/Audio",
+                    **props,
+                },
+                "params": {"Props": [{"volume": volume}]},
+            },
+        }
+
+    def volume(self, id):
+        return self.nodes[id]["info"]["params"]["Props"][0]["volume"]
+
+    def set_volume(self, id, volume):
+        self.nodes[id]["info"]["params"]["Props"][0]["volume"] = volume
+
+    def dump(self):
+        core = {"id": 0, "type": "PipeWire:Interface:Core", "info": {}}
+        return [core, *copy.deepcopy(list(self.nodes.values()))]
+
+    def set_gain(self, name, gain):
+        fail, self.fail = self.fail, None
+        if fail == "before":
+            raise subprocess.TimeoutExpired("pw-cli", 0.25)
+        self.writes.append((int(name), gain))
+        self.set_volume(int(name), gain)
+        if fail == "after":
+            raise subprocess.TimeoutExpired("pw-cli", 0.25)
+
+
+class OthersDuckingTests(unittest.TestCase):
+    LOW = 20 * math.log10(dictate.OTHERS_GAIN)
+
+    def setUp(self):
+        self.pw = pw = FakePipeWire()
+        pw.add(40, 140, "Firefox")
+        pw.add(41, 141, "Signal", 0.8, **{"media.role": "Communication"})
+        pw.add(42, 142, "auto-dictate-voice-abc", 0.8)
+        pw.add(43, 143, "auto-dictate-working")
+        pw.add(44, 144, "echo-cancel-playback", **{"node.link-group": "ec"})
+        pw.add(45, 145, "loopback", **{"node.passive": "true"})
+        pw.add(46, 146, "virtual", **{"node.virtual": True})
+        pw.add(47, 147, "monitor", **{"stream.monitor": "true"})
+        pw.add(48, 148, "speakers", **{"media.class": "Audio/Sink"})
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.file = Path(directory.name) / "ducked.json"
+        for target, name, value in (
+            (dictate, "pw_dump", pw.dump),
+            (dictate, "DUCKED_FILE", self.file),
+            (dictate, "log", Mock()),
+            (dictate.StreamDucking, "set_gain", staticmethod(pw.set_gain)),
+        ):
+            context = patch.object(target, name, value)
+            context.start()
+            self.addCleanup(context.stop)
+        self.ducking = self.make()
+
+    def make(self):
+        with patch.object(threading.Thread, "start"):
+            return dictate.OthersDucking()
+
+    def lower(self, ducking=None):
+        ducking = ducking or self.ducking
+        ducking.level = self.LOW
+        ducking.apply(True)
+
+    def restore(self, ducking=None):
+        ducking = ducking or self.ducking
+        ducking.level = 0.0
+        ducking.apply(False)
+
+    def assertVolumes(self, expected):
+        for id, volume in expected.items():
+            self.assertAlmostEqual(self.pw.volume(id), volume, msg=id)
+
+    def test_lowers_only_other_apps_playback_and_restores_it(self):
+        self.lower()
+        gain = dictate.OTHERS_GAIN
+        # A call's Communication role is no exemption.
+        self.assertVolumes({40: gain, 41: 0.8 * gain})
+        self.assertVolumes({42: 0.8, 43: 1, 44: 1, 45: 1, 46: 1, 47: 1, 48: 1})
+        self.assertTrue(self.file.exists())
+        self.restore()
+        self.assertVolumes({40: 1, 41: 0.8})
+        self.assertEqual(self.ducking.streams, {})
+        self.assertFalse(self.file.exists())
+
+    def test_a_volume_changed_while_lowered_is_left_alone(self):
+        self.lower()
+        self.pw.set_volume(40, 0.5)  # the user or the app, meanwhile
+        self.ducking.apply(True)
+        self.ducking.level = self.LOW / 2
+        self.ducking.apply(False)
+        self.restore()
+        self.assertVolumes({40: 0.5, 41: 0.8})
+
+    def test_a_reused_id_is_not_restored(self):
+        self.lower()
+        del self.pw.nodes[40]
+        self.pw.add(40, 900, "Firefox", 0.3)  # a new stream, the same id
+        self.restore()
+        self.assertVolumes({40: 0.3, 41: 0.8})
+        self.assertNotIn(40, [id for id, _ in self.pw.writes[-1:]])
+
+    def test_a_stream_gone_is_forgotten(self):
+        self.lower()
+        del self.pw.nodes[40]
+        self.restore()
+        self.assertEqual(self.ducking.streams, {})
+        self.assertVolumes({41: 0.8})
+
+    def test_a_write_that_failed_after_applying_is_not_taken_for_the_users(self):
+        self.pw.fail = "after"
+        self.lower()
+        self.restore()
+        self.assertVolumes({40: 1, 41: 0.8})
+
+    def test_a_failed_restore_is_retried(self):
+        self.lower()
+        self.pw.fail = "before"
+        self.restore()
+        self.assertEqual(len(self.ducking.streams), 1)
+        self.assertTrue(self.file.exists())
+        self.ducking.apply(False)
+        self.assertVolumes({40: 1, 41: 0.8})
+        self.assertFalse(self.file.exists())
+
+    def test_pw_dump_failing_forgets_nothing(self):
+        self.lower()
+        with patch.object(dictate, "pw_dump", return_value=[]):
+            with self.assertRaises(OSError):
+                self.ducking.apply(False)
+        self.assertEqual(len(self.ducking.streams), 2)
+
+    def test_a_restart_restores_what_a_crash_left_lowered(self):
+        self.lower()
+        self.pw.add(49, 149, "mpv", 0.6)  # opened after the crash
+        restarted = self.make()
+        restarted.recover()
+        restarted.apply(False)
+        self.assertVolumes({40: 1, 41: 0.8, 49: 0.6})
+        self.assertFalse(self.file.exists())
+
+    def test_a_restart_after_pipewire_restarted_touches_nothing(self):
+        self.lower()
+        self.pw.nodes.clear()  # serials count from the start again
+        self.pw.add(60, 140, "Firefox", 0.2)
+        self.pw.add(41, 141, "Spotify", 0.16)
+        restarted = self.make()
+        restarted.recover()
+        restarted.apply(False)
+        self.assertVolumes({60: 0.2, 41: 0.16})
+        self.assertFalse(self.file.exists())
+
+    def test_shutdown_restores_at_once_and_lowers_nothing_after(self):
+        self.lower()
+        self.ducking.shutdown()
+        self.assertVolumes({40: 1, 41: 0.8})
+        self.lower()
+        self.assertVolumes({40: 1, 41: 0.8})
+
+    def run_loop(self, script):
+        """Run run() on a fake clock; `script` maps seconds to a callback."""
+        ducking, now, seen = self.ducking, [0.0], []
+        pending = sorted(script.items())
+
+        def wait(timeout):
+            step = 0.05 if timeout is None else min(timeout, 0.05)
+            now[0] += step
+            while pending and pending[0][0] <= now[0]:
+                pending.pop(0)[1]()
+            seen.append((now[0], ducking.level, self.pw.volume(40)))
+            if not pending:
+                raise StopIteration
+
+        ducking.event = Mock()
+        ducking.event.wait.side_effect = wait
+        with (
+            patch.object(dictate.time, "monotonic", side_effect=lambda: now[0]),
+            self.assertRaises(StopIteration),
+        ):
+            ducking.run()
+        return seen
+
+    def test_fades_down_holds_through_a_gap_and_releases(self):
+        ducking = self.ducking
+        ducking.set_playing(True)
+        seen = self.run_loop(
+            {
+                1.0: lambda: ducking.set_playing(False),
+                1.3: lambda: ducking.set_playing(True),  # resumed within the hold
+                2.0: lambda: ducking.set_playing(False),
+                4.0: lambda: None,
+            }
+        )
+        volumes = {round(t, 2): v for t, _, v in seen}
+        gain = dictate.OTHERS_GAIN
+        self.assertGreater(volumes[0.1], 0.5)  # faded, not cut
+        self.assertAlmostEqual(volumes[0.5], gain)
+        self.assertTrue(
+            all(abs(v - gain) < 1e-9 for t, v in volumes.items() if 0.5 <= t <= 2.4)
+        )
+        self.assertLess(volumes[2.8], 1)  # released over OTHERS_RELEASE...
+        self.assertAlmostEqual(volumes[3.5], 1)  # ...and restored
+        self.assertEqual(ducking.streams, {})
+
+    def test_a_stream_taken_back_is_lowered_again_in_the_next_reply(self):
+        del self.pw.nodes[41]  # Firefox the only one lowered
+        ducking = self.ducking
+        ducking.set_playing(True)
+
+        def take_back():
+            self.pw.set_volume(40, 0.5)
+
+        def next_reply():
+            self.assertEqual(ducking.ignored, set())
+            ducking.set_playing(True)
+
+        seen = self.run_loop(
+            {
+                0.6: take_back,
+                1.0: lambda: ducking.set_playing(False),
+                3.0: next_reply,
+                3.6: lambda: None,
+            }
+        )
+        self.assertAlmostEqual(seen[-1][2], 0.5 * dictate.OTHERS_GAIN)
+
+    def test_the_volume_is_saved_before_it_is_set(self):
+        saved = []
+
+        def set_gain(name, gain):
+            # What a restart would see if this were where it crashed.
+            record = {s["id"]: s["expect"] for s in json.loads(self.file.read_text())}
+            saved.append(any(abs(v - gain) < 1e-9 for v in record[int(name)]))
+            self.pw.set_volume(int(name), gain)
+
+        with patch.object(dictate.StreamDucking, "set_gain", staticmethod(set_gain)):
+            self.lower()
+        self.assertEqual(saved, [True, True])
+
+    def test_nothing_is_set_that_could_not_be_saved(self):
+        with patch.object(Path, "write_text", side_effect=OSError("disk full")):
+            self.lower()
+        self.assertEqual(self.pw.writes, [])
+        self.assertVolumes({40: 1, 41: 0.8})
+
+    def test_speaker_lowers_others_while_its_player_is_open(self):
+        with patch.object(threading.Thread, "start"):
+            speaker = dictate.Speaker(".")
+        speaker.player = Mock()
+        speaker.others.set_playing(True)
+        with speaker.lock:
+            speaker.close()
+        self.assertFalse(speaker.others.playing)
+        self.assertGreater(speaker.others.until, 0)
 
 
 ENGLISH = "this is a test of dictation".split()
