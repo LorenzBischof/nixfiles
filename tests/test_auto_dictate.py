@@ -47,8 +47,8 @@ class PlaybackTests(unittest.TestCase):
             context.start()
             self.addCleanup(context.stop)
         with patch.object(threading.Thread, "start"):
-            self.speaker = dictate.Speaker(".")
-            self.probe = dictate.VoiceProbe(self.speaker)
+            self.speaker = dictate.Speaker(".", dictate.OthersDucking())
+            self.probe = dictate.VoiceProbe(self.speaker, self.speaker.others)
         self.player = self.speaker.player = Mock()
         self.speaker.player_name = "test-stream"
         clock = patch.object(dictate.time, "monotonic", side_effect=lambda: self.now)
@@ -139,6 +139,50 @@ class PlaybackTests(unittest.TestCase):
                 self.assertIsNone(self.probe.confirm(generation, similar, 20))
         self.player.kill.assert_not_called()
         dictate.notify_segment.assert_not_called()
+
+    def test_speech_onset_lowers_other_apps_whatever_the_check_decides(self):
+        others = self.speaker.others
+        for voice, profile in ((0.1, True), (0.8, True), (0.8, False)):
+            with self.subTest(voice=voice, profile=profile):
+                self.listener.voice.return_value = np.array([voice])
+                self.listener.profile = np.array([1.0]) if profile else None
+                others.until = 0
+                self.probe.start([self.frame])
+                self.assertIn("speech", others.reasons)  # before any check
+                for _ in range(dictate.LIVE_DECIDE_SPEECH - 1):
+                    self.probe.push(self.frame, True)
+                with patch.object(threading.Thread, "start"):
+                    while self.probe.check_once():
+                        pass
+                self.assertIn("speech", others.reasons)
+                self.probe.stop()
+                self.assertNotIn("speech", others.reasons)
+                self.assertEqual(others.until, self.now + dictate.OTHERS_SPEECH_HOLD)
+
+    def test_dictation_without_voice_mode_lowers_other_apps(self):
+        with patch.object(threading.Thread, "start"):
+            others = dictate.OthersDucking()
+            probe = dictate.VoiceProbe(None, others)
+        probe.attach(self.listener)
+        probe.start([self.frame])
+        self.assertIn("speech", others.reasons)
+        probe.stop()
+        self.assertNotIn("speech", others.reasons)
+        self.assertGreater(others.until, self.now)
+
+    def test_segment_too_short_to_send_still_restores_other_apps(self):
+        others = self.speaker.others
+        vad = Mock(side_effect=lambda frame: float(frame.any()))
+        segmenter = dictate.Segmenter(vad, Mock(return_value=1), self.probe)
+        silence = self.frame * 0
+        segmenter.feed(silence)
+        segmenter.feed(self.frame)  # a click: onset, then nothing
+        self.assertIn("speech", others.reasons)
+        while not segmenter.idle:
+            segmenter.feed(silence)
+        self.assertTrue(dictate.segments.empty())
+        self.assertNotIn("speech", others.reasons)
+        self.assertEqual(others.until, self.now + dictate.OTHERS_SPEECH_HOLD)
 
     def test_probe_error_clears_ducking(self):
         self.listener.voice.side_effect = RuntimeError("inference error")
@@ -709,12 +753,12 @@ class OthersDuckingTests(unittest.TestCase):
 
     def test_fades_down_holds_through_a_gap_and_releases(self):
         ducking = self.ducking
-        ducking.set_playing(True)
+        ducking.lower("reply", True)
         seen = self.run_loop(
             {
-                1.0: lambda: ducking.set_playing(False),
-                1.3: lambda: ducking.set_playing(True),  # resumed within the hold
-                2.0: lambda: ducking.set_playing(False),
+                1.0: lambda: ducking.lower("reply", False),
+                1.3: lambda: ducking.lower("reply", True),  # resumed within the hold
+                2.0: lambda: ducking.lower("reply", False),
                 4.0: lambda: None,
             }
         )
@@ -729,22 +773,66 @@ class OthersDuckingTests(unittest.TestCase):
         self.assertAlmostEqual(volumes[3.5], 1)  # ...and restored
         self.assertEqual(ducking.streams, {})
 
+    def test_speech_lowers_holds_between_segments_and_releases(self):
+        ducking = self.ducking
+        ducking.lower("speech", True)
+        seen = self.run_loop(
+            {
+                1.0: lambda: ducking.lower("speech", False, dictate.OTHERS_SPEECH_HOLD),
+                2.2: lambda: ducking.lower("speech", True),  # the next sentence
+                3.0: lambda: ducking.lower("speech", False, dictate.OTHERS_SPEECH_HOLD),
+                6.0: lambda: None,
+            }
+        )
+        volumes = {round(t, 2): v for t, _, v in seen}
+        gain = dictate.OTHERS_GAIN
+        self.assertTrue(
+            all(abs(v - gain) < 1e-9 for t, v in volumes.items() if 0.5 <= t <= 4.4)
+        )
+        self.assertLess(volumes[4.8], 1)
+        self.assertAlmostEqual(volumes[5.5], 1)
+        self.assertEqual(ducking.streams, {})
+
+    def test_a_reply_cut_by_speech_and_resumed_keeps_others_down(self):
+        ducking = self.ducking
+        ducking.lower("reply", True)
+
+        def barge_in():
+            ducking.lower("reply", False)  # hold() closes the player...
+            ducking.lower("speech", True)  # ...as the live check matched
+
+        seen = self.run_loop(
+            {
+                1.0: barge_in,
+                2.0: lambda: ducking.lower("speech", False, dictate.OTHERS_SPEECH_HOLD),
+                2.5: lambda: ducking.lower("reply", True),  # a backchannel: read on
+                4.0: lambda: ducking.lower("reply", False),
+                6.0: lambda: None,
+            }
+        )
+        volumes = {round(t, 2): v for t, _, v in seen}
+        gain = dictate.OTHERS_GAIN
+        self.assertTrue(
+            all(abs(v - gain) < 1e-9 for t, v in volumes.items() if 0.5 <= t <= 4.4)
+        )
+        self.assertAlmostEqual(volumes[5.5], 1)
+
     def test_a_stream_taken_back_is_lowered_again_in_the_next_reply(self):
         del self.pw.nodes[41]  # Firefox the only one lowered
         ducking = self.ducking
-        ducking.set_playing(True)
+        ducking.lower("reply", True)
 
         def take_back():
             self.pw.set_volume(40, 0.5)
 
         def next_reply():
             self.assertEqual(ducking.ignored, set())
-            ducking.set_playing(True)
+            ducking.lower("reply", True)
 
         seen = self.run_loop(
             {
                 0.6: take_back,
-                1.0: lambda: ducking.set_playing(False),
+                1.0: lambda: ducking.lower("reply", False),
                 3.0: next_reply,
                 3.6: lambda: None,
             }
@@ -772,12 +860,12 @@ class OthersDuckingTests(unittest.TestCase):
 
     def test_speaker_lowers_others_while_its_player_is_open(self):
         with patch.object(threading.Thread, "start"):
-            speaker = dictate.Speaker(".")
+            speaker = dictate.Speaker(".", dictate.OthersDucking())
         speaker.player = Mock()
-        speaker.others.set_playing(True)
+        speaker.others.lower("reply", True)
         with speaker.lock:
             speaker.close()
-        self.assertFalse(speaker.others.playing)
+        self.assertNotIn("reply", speaker.others.reasons)
         self.assertGreater(speaker.others.until, 0)
 
 

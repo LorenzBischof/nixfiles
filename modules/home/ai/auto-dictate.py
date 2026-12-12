@@ -231,14 +231,19 @@ T3_APP_ID = "com.t3tools.T3Code"
 VOICE_ID = 3
 DUCK_GAIN = 0.8  # about 2 dB down while the live voice check is pending
 DUCK_TRIES = 4  # gain lookups or writes before the ducking gives up on a reply
-# Other apps' playback while a reply is read: about 14 dB down, faded in dB
+# Other apps' playback while a reply is read: about 18 dB down, faded in dB
 # over OTHERS_FADE and back over OTHERS_RELEASE, which starts only once no
 # reply has played for OTHERS_HOLD, so the gap between two replies, or a
 # barge-in that resumes, doesn't swell the music in between.
-OTHERS_GAIN = 0.2
+OTHERS_GAIN = 0.126
 OTHERS_FADE = 0.25
 OTHERS_RELEASE = 0.6
 OTHERS_HOLD = 0.5
+# Speech lowers them too, from its onset (the VAD opening a segment), before
+# and whatever the live voice check decides, wherever it goes, and holds them
+# down OTHERS_SPEECH_HOLD after the segment ends: long enough for the next
+# sentence's onset, so speaking on doesn't swell the music.
+OTHERS_SPEECH_HOLD = 1.5
 OTHERS_POLL = 0.5  # seconds between looks for new streams while held down
 POLL_RUNNING = 0.3  # seconds between reads of the thread while it works...
 POLL_IDLE = 2.0  # ...and otherwise, for what a finished background task adds
@@ -435,11 +440,14 @@ class VoiceProbe:
 
     Check a growing prefix with preroll until a match or the voiced-audio
     deadline. In voice mode, lower the reply's volume while checking and hold
-    that reply on a profile match. The full segment still decides dictation.
+    that reply on a profile match. Every segment lowers other apps
+    (`others`) from its start until it ends, whatever the check decides. The
+    full segment still decides dictation.
     """
 
-    def __init__(self, speaker=None):
+    def __init__(self, speaker, others):
         self.speaker = speaker
+        self.others = others
         self.listener = None
         self.lock = threading.Lock()
         self.event = threading.Event()
@@ -465,6 +473,7 @@ class VoiceProbe:
             self.frames = list(initial_frames)
             self.voiced = 1
             self.next_check = LIVE_CHECK_SPEECH
+            self.others.lower("speech", True)
             if self.playback is not None and self.profile_enabled():
                 self.speaker.duck(self.playback)
 
@@ -486,6 +495,7 @@ class VoiceProbe:
     def stop(self):
         with self.lock:
             self.finish_live()
+            self.others.lower("speech", False, OTHERS_SPEECH_HOLD)
             self.voiced = 0
             self.next_check = LIVE_CHECK_SPEECH
             return self.generation, self.barged
@@ -1268,10 +1278,10 @@ class StreamDucking:
 
 
 class OthersDucking:
-    """Lowers other apps' playback while a reply is read, and restores it
-    after. It sets each stream's Props volume, a gain of its own beside the
-    channel volumes the user sets in a mixer, so a user's change while a reply
-    plays still holds after it.
+    """Lowers other apps' playback while a reply is read or the user speaks,
+    and restores it after. It sets each stream's Props volume, a gain
+    of its own beside the channel volumes the user sets in a mixer, so a
+    user's change while they are lowered still holds after it.
 
     A stream is known by its id, object.serial (which PipeWire doesn't reuse
     while it runs) and name, and written to only while its volume is still
@@ -1282,7 +1292,9 @@ class OthersDucking:
     def __init__(self):
         self.lock = threading.Lock()  # held while writing to PipeWire
         self.event = threading.Event()
-        self.playing = False  # whether a reply's player is open
+        # What lowers them now: "reply" while a reply's player is open,
+        # "speech" while a segment is open, from its speech onset.
+        self.reasons = set()
         self.until = 0.0  # when the release may start
         self.level = 0.0  # dB applied now, from 0 down to that of OTHERS_GAIN
         # serial -> {"id", "name", "base", "expect"}, "expect" being the
@@ -1293,11 +1305,14 @@ class OthersDucking:
         self.closed = False
         threading.Thread(target=self.run, daemon=True).start()
 
-    def set_playing(self, on):
-        """A reply's player opened or closed; never blocks."""
-        if not on and self.playing:
-            self.until = time.monotonic() + OTHERS_HOLD
-        self.playing = on
+    def lower(self, reason, on, hold=OTHERS_HOLD):
+        """Start or end a reason to keep them lowered, the end held `hold`
+        seconds; never blocks."""
+        if on:
+            self.reasons.add(reason)
+        elif reason in self.reasons:
+            self.reasons.discard(reason)
+            self.until = max(self.until, time.monotonic() + hold)
         self.event.set()
 
     @staticmethod
@@ -1426,7 +1441,7 @@ class OthersDucking:
             now = time.monotonic()
             # A step at most 0.1 s long, so a slow pw-dump doesn't skip the fade.
             step, last = min(now - last, 0.1), now
-            down = self.playing or now < self.until
+            down = bool(self.reasons) or now < self.until
             if down:
                 self.level = max(low, self.level + low * step / OTHERS_FADE)
             else:
@@ -1444,7 +1459,7 @@ class OthersDucking:
                 timeout = OTHERS_POLL
             else:
                 timeout = None
-            if not self.playing and now < self.until:
+            if not self.reasons and now < self.until:
                 timeout = min(timeout or OTHERS_POLL, self.until - now)
             self.event.wait(timeout)
             if timeout is None:
@@ -1472,7 +1487,7 @@ class Speaker:
     knowing how much was heard. On 6 threads Kokoro makes a sentence in a
     third of its playing time, so only a reply's first sentence waits on it."""
 
-    def __init__(self, model_dir):
+    def __init__(self, model_dir, others):
         self.model_dir = Path(model_dir)
         self.tts = None
         self.queue = queue.Queue()
@@ -1486,7 +1501,7 @@ class Speaker:
         self.ducking = StreamDucking(self.current_playback)
         # Other apps are lowered for as long as a reply's player is open;
         # cue()'s chimes and the hum don't lower them.
-        self.others = OthersDucking()
+        self.others = others
         self.started = None  # when the player was given its first audio
         self.played = []  # (sentence, reply, seconds) written to the player
         self.held = None  # (since, remaining sentences, words heard) of a cut
@@ -1676,7 +1691,7 @@ class Speaker:
         player, self.player = self.player, None
         self.player_name = None
         self.ducking.set_target(None)
-        self.others.set_playing(False)
+        self.others.lower("reply", False)
         self.played, self.started = [], None
         if kill:
             player.kill()
@@ -1789,7 +1804,7 @@ class Speaker:
                         audio.sample_rate, name=self.player_name
                     )
                     self.started = time.monotonic()
-                    self.others.set_playing(True)
+                    self.others.lower("reply", True)
                     lead = lead_seconds()
                     if lead:
                         self.played.append(("", reply, lead))
@@ -1830,10 +1845,10 @@ class Voice:
     because T3 shows a message from its tools by its first line. Said alone, "stop", "repeat
     that", "slower" and "faster" act on the reading and send nothing."""
 
-    def __init__(self):
+    def __init__(self, others):
         self.project = args.coordinator_project
         self.t3 = T3(args.t3_token)
-        self.speaker = Speaker(args.tts)
+        self.speaker = Speaker(args.tts, others)
         self.lock = threading.Lock()
         self.thread = None  # the T3 thread read aloud
         self.after = None  # its items up to this position are dealt with
@@ -3114,11 +3129,12 @@ if __name__ == "__main__":
     # systemd stops it with SIGTERM; exit through the finally above.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     threading.excepthook = worker_died
+    others = OthersDucking()
+    # On SIGTERM and unplugging; a crash leaves it to the next start.
+    atexit.register(others.shutdown)
     if args.coordinator_project and args.tts and args.t3_token:
-        voice = Voice()
-        # On SIGTERM and unplugging; a crash leaves it to the next start.
-        atexit.register(voice.speaker.others.shutdown)
-    probe = None if args.file else VoiceProbe(voice.speaker if voice else None)
+        voice = Voice(others)
+    probe = None if args.file else VoiceProbe(voice.speaker if voice else None, others)
     threading.Thread(target=worker, args=(probe,), daemon=True).start()
     segmenter = Segmenter(Vad(args.vad), SmartTurn(args.turn), probe)
     if args.file:
