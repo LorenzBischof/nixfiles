@@ -73,6 +73,7 @@ directory, WORDS an English word list, one word per line.
 """
 
 import argparse
+import atexit
 import collections
 import concurrent.futures
 import fcntl
@@ -230,6 +231,15 @@ T3_APP_ID = "com.t3tools.T3Code"
 VOICE_ID = 3
 DUCK_GAIN = 0.8  # about 2 dB down while the live voice check is pending
 DUCK_TRIES = 4  # gain lookups or writes before the ducking gives up on a reply
+# Other apps' playback while a reply is read: about 14 dB down, faded in dB
+# over OTHERS_FADE and back over OTHERS_RELEASE, which starts only once no
+# reply has played for OTHERS_HOLD, so the gap between two replies, or a
+# barge-in that resumes, doesn't swell the music in between.
+OTHERS_GAIN = 0.2
+OTHERS_FADE = 0.25
+OTHERS_RELEASE = 0.6
+OTHERS_HOLD = 0.5
+OTHERS_POLL = 0.5  # seconds between looks for new streams while held down
 POLL_RUNNING = 0.3  # seconds between reads of the thread while it works...
 POLL_IDLE = 2.0  # ...and otherwise, for what a finished background task adds
 # When the agent still runs a spoken turn WORKING_WAIT seconds after its
@@ -286,6 +296,8 @@ PACE_FILE = (
     Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     / "auto-dictate/pace"
 )
+# Other apps' streams lowered right now, to restore after a crash.
+DUCKED_FILE = PACE_FILE.with_name("ducked.json")
 # Silence played first to a Bluetooth sink, which wakes from suspend only
 # once audio comes and so lost a reply's first words (2026-12-10).
 BLUETOOTH_LEAD = 0.5
@@ -1133,6 +1145,35 @@ def lead_seconds():
     return BLUETOOTH_LEAD if '"name":"bluez_' in out.replace(" ", "") else 0
 
 
+def props_volume(info):
+    """The volume in a node's Props, from its pw-dump info, or None."""
+    return next(
+        (
+            props["volume"]
+            for props in (info.get("params") or {}).get("Props", [])
+            if "volume" in props
+        ),
+        None,
+    )
+
+
+def app_playback(node):
+    """Whether a pw-dump object is an app's playback stream: not
+    auto-dictate's own, a filter's (echo-cancel, a loopback: they share a
+    link group), a passive or virtual one routing audio along, or a monitor."""
+    props = (node.get("info") or {}).get("props") or {}
+    return (
+        node.get("type") == "PipeWire:Interface:Node"
+        and props.get("media.class") == "Stream/Output/Audio"
+        and not str(props.get("node.name", "")).startswith(NODE_NAME)
+        and not props.get("node.link-group")
+        and not any(
+            props.get(key) not in (None, False, "false")
+            for key in ("node.passive", "node.virtual", "stream.monitor")
+        )
+    )
+
+
 class StreamDucking:
     """Adjust a single pw-play node, off the capture and playback threads."""
 
@@ -1165,14 +1206,7 @@ class StreamDucking:
         for obj in json.loads(result.stdout or "[]"):
             info = obj.get("info") or {}
             if (info.get("props") or {}).get("node.name") == name:
-                return next(
-                    (
-                        props["volume"]
-                        for props in info.get("params", {}).get("Props", [])
-                        if "volume" in props
-                    ),
-                    None,
-                )
+                return props_volume(info)
         return None
 
     @staticmethod
@@ -1233,6 +1267,206 @@ class StreamDucking:
             self.event.wait(0.05 if self.target or original is not None else None)
 
 
+class OthersDucking:
+    """Lowers other apps' playback while a reply is read, and restores it
+    after. It sets each stream's Props volume, a gain of its own beside the
+    channel volumes the user sets in a mixer, so a user's change while a reply
+    plays still holds after it.
+
+    A stream is known by its id, object.serial (which PipeWire doesn't reuse
+    while it runs) and name, and written to only while its volume is still
+    one set here: one the user or the app changed meanwhile is theirs and is
+    left as it is, neither lowered further nor restored. What is lowered is
+    kept in DUCKED_FILE, so a restart restores what a crash left lowered."""
+
+    def __init__(self):
+        self.lock = threading.Lock()  # held while writing to PipeWire
+        self.event = threading.Event()
+        self.playing = False  # whether a reply's player is open
+        self.until = 0.0  # when the release may start
+        self.level = 0.0  # dB applied now, from 0 down to that of OTHERS_GAIN
+        # serial -> {"id", "name", "base", "expect"}, "expect" being the
+        # volumes the stream may have now: the last two set, as a write
+        # may not have reached it yet, or may have despite failing.
+        self.streams = {}
+        self.ignored = set()  # serials taken back while lowered
+        self.closed = False
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def set_playing(self, on):
+        """A reply's player opened or closed; never blocks."""
+        if not on and self.playing:
+            self.until = time.monotonic() + OTHERS_HOLD
+        self.playing = on
+        self.event.set()
+
+    @staticmethod
+    def same(a, b):
+        return abs(a - b) <= 1e-3  # pw-dump prints 6 decimals
+
+    def check(self, nodes):
+        """Forget the streams gone, or taken back; with the lock held."""
+        for serial, s in list(self.streams.items()):
+            node = nodes.get(serial)
+            info = (node or {}).get("info") or {}
+            current = (
+                props_volume(info)
+                if node is not None
+                and node.get("id") == s["id"]
+                and (info.get("props") or {}).get("node.name") == s["name"]
+                else None
+            )
+            if current is None:
+                del self.streams[serial]
+            elif not any(self.same(current, v) for v in s["expect"]):
+                log(f"  {s['name']} changed its volume while lowered, left as is")
+                del self.streams[serial]
+                self.ignored.add(serial)
+            else:
+                s["expect"] = (current,)
+
+    def write(self, s, volume):
+        """Set a stream's volume; with the lock held. False if it failed."""
+        s["expect"] = (s["expect"][-1], volume)
+        if not self.save():  # first, so a crash right after can restore it
+            return False
+        try:
+            StreamDucking.set_gain(str(s["id"]), volume)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            log(f"  could not set {s['name']}'s volume: {e}")
+            return False
+        return True
+
+    def save(self):
+        """Keep what is lowered in DUCKED_FILE; with the lock held. False if
+        it failed."""
+        try:
+            if not self.streams:
+                DUCKED_FILE.unlink(missing_ok=True)
+                return True
+            DUCKED_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = DUCKED_FILE.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps([{"serial": k, **v} for k, v in self.streams.items()])
+            )
+            tmp.replace(DUCKED_FILE)
+        except OSError as e:
+            log(f"  could not save the lowered streams: {e}")
+            return False
+        return True
+
+    def recover(self):
+        """Take on what a crashed run left lowered, for run() to restore."""
+        try:
+            saved = json.loads(DUCKED_FILE.read_text())
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as e:
+            log(f"  lowered streams unreadable: {e}")
+            return
+        with self.lock:
+            for s in saved:
+                try:
+                    serial = s.pop("serial")
+                    s["expect"] = tuple(float(v) for v in s["expect"])
+                    s["base"] = float(s["base"])
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    continue
+                if isinstance(s.get("id"), int) and isinstance(s.get("name"), str):
+                    self.streams[serial] = s
+        if self.streams:
+            log(f"  restoring {len(self.streams)} streams a crash left lowered")
+
+    @staticmethod
+    def nodes():
+        """pw-dump's nodes by object.serial; raises if it can't be asked."""
+        objects = pw_dump()
+        if not objects:  # PipeWire always lists itself
+            raise OSError("pw-dump failed")
+        return {
+            props["object.serial"]: o
+            for o in objects
+            if o.get("type") == "PipeWire:Interface:Node"
+            and "object.serial" in (props := (o.get("info") or {}).get("props") or {})
+        }
+
+    def apply(self, down):
+        """Bring the streams to the current level; lower new ones if `down`."""
+        nodes = self.nodes()  # outside the lock: it can take seconds
+        gain = 10 ** (self.level / 20)
+        with self.lock:
+            if self.closed:
+                return
+            self.check(nodes)
+            if down:
+                for serial, node in nodes.items():
+                    if serial in self.streams or serial in self.ignored:
+                        continue
+                    base = props_volume(node.get("info") or {})
+                    if app_playback(node) and base:
+                        self.streams[serial] = {
+                            "id": node["id"],
+                            "name": node["info"]["props"].get("node.name", ""),
+                            "base": base,
+                            "expect": (base,),
+                        }
+            for serial, s in list(self.streams.items()):
+                volume = s["base"] * gain
+                done = self.same(s["expect"][-1], volume) or self.write(s, volume)
+                if gain == 1 and done:
+                    del self.streams[serial]  # restored
+            self.save()
+
+    def run(self):
+        self.recover()
+        low = 20 * math.log10(OTHERS_GAIN)
+        last = time.monotonic()
+        while True:
+            self.event.clear()
+            now = time.monotonic()
+            # A step at most 0.1 s long, so a slow pw-dump doesn't skip the fade.
+            step, last = min(now - last, 0.1), now
+            down = self.playing or now < self.until
+            if down:
+                self.level = max(low, self.level + low * step / OTHERS_FADE)
+            else:
+                self.level = min(0.0, self.level - low * step / OTHERS_RELEASE)
+            if down or self.streams:
+                try:
+                    self.apply(down)
+                except Exception as e:  # never worker_died() over the music
+                    log(f"  could not lower other apps: {e!r}")
+            if not down and self.level == 0.0 and not self.streams:
+                self.ignored.clear()  # taken back for that reply only
+            if self.level != (low if down else 0.0):
+                timeout = 0.05  # fading
+            elif down or self.streams:  # new streams, or restores to retry
+                timeout = OTHERS_POLL
+            else:
+                timeout = None
+            if not self.playing and now < self.until:
+                timeout = min(timeout or OTHERS_POLL, self.until - now)
+            self.event.wait(timeout)
+            if timeout is None:
+                last = time.monotonic()  # idle time is no fade step
+
+    def shutdown(self):
+        """Restore every stream at once; nothing is lowered after this."""
+        self.closed = True
+        with self.lock:
+            if not self.streams:
+                return
+            try:
+                self.check(self.nodes())
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                log(f"  could not restore other apps: {e}")
+                return  # DUCKED_FILE stays for the next start
+            for serial, s in list(self.streams.items()):
+                if self.write(s, s["base"]):
+                    del self.streams[serial]
+            self.save()
+
+
 class Speaker:
     """Reads text aloud with Kokoro, a sentence at a time, and can be cut off
     knowing how much was heard. On 6 threads Kokoro makes a sentence in a
@@ -1250,6 +1484,9 @@ class Speaker:
         self.player = None  # pw-play, while a reply is read
         self.player_name = None
         self.ducking = StreamDucking(self.current_playback)
+        # Other apps are lowered for as long as a reply's player is open;
+        # cue()'s chimes and the hum don't lower them.
+        self.others = OthersDucking()
         self.started = None  # when the player was given its first audio
         self.played = []  # (sentence, reply, seconds) written to the player
         self.held = None  # (since, remaining sentences, words heard) of a cut
@@ -1439,6 +1676,7 @@ class Speaker:
         player, self.player = self.player, None
         self.player_name = None
         self.ducking.set_target(None)
+        self.others.set_playing(False)
         self.played, self.started = [], None
         if kill:
             player.kill()
@@ -1551,6 +1789,7 @@ class Speaker:
                         audio.sample_rate, name=self.player_name
                     )
                     self.started = time.monotonic()
+                    self.others.set_playing(True)
                     lead = lead_seconds()
                     if lead:
                         self.played.append(("", reply, lead))
@@ -2877,6 +3116,8 @@ if __name__ == "__main__":
     threading.excepthook = worker_died
     if args.coordinator_project and args.tts and args.t3_token:
         voice = Voice()
+        # On SIGTERM and unplugging; a crash leaves it to the next start.
+        atexit.register(voice.speaker.others.shutdown)
     probe = None if args.file else VoiceProbe(voice.speaker if voice else None)
     threading.Thread(target=worker, args=(probe,), daemon=True).start()
     segmenter = Segmenter(Vad(args.vad), SmartTurn(args.turn), probe)
