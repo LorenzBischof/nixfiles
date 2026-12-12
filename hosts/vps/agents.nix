@@ -265,7 +265,7 @@ in
     extraGroups = [ "systemd-journal" ];
     openssh.authorizedKeys.keys = config.users.users.lbischof.openssh.authorizedKeys.keys;
     packages = [
-      # Over the plain gh ./t3code installs for every T3 user.
+      # Over the plain gh modules/nixos/t3code.nix installs for every T3 user.
       (lib.hiPrio gh)
       prWatch
       ghaVm
