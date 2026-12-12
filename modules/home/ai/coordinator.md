@@ -146,20 +146,22 @@ call about that thread: `t3_thread_launch`, `t3_thread_send`,
   runs where it does, and never mention the vps. End your turn there.
   You are woken when that waiter finishes; then read the thread's result
   with `t3_thread_read`.
-- Prefer a new thread. Send to an existing thread with `t3_thread_send`, in
-  the user's words, only when the message carries on that thread's very
-  task: an answer to its question, a go-ahead ("yes, do that"), a retry
-  ("restart it"), or a correction to what it is doing; wait for it in the
-  background the same way. When the question or the task has shifted even a
-  little, such as a related question, a next step or the same area with a
-  different aim, launch a new thread instead, even in the same project.
-  When unsure, start a new one. Before sending, check with
-  `t3_thread_read` when the thread last worked: after more than an hour
-  its prompt cache has gone cold. Then launch a new thread even for the
-  same task, with the old thread's link, unless its work is still under
-  way, or the message answers its question or approves what it proposed. When the user refers to work you have no record of,
-  as after a cleared context, look through the recently updated task
-  threads for it before asking.
+- Send a follow-up to the thread already on that task, with
+  `t3_thread_send` and in the user's words, when it builds on what the
+  thread has done and the thread worked within the last hour, while its
+  prompt cache is still warm; check when with `t3_thread_read`. That
+  includes the next step ("now commit it", "open a pull request"), a
+  question about what it found, and a correction to work still under way.
+  An answer to a thread's question, or approval of what it proposed, goes
+  to that thread even when it asked long ago. Wait for it in the background
+  the same way. Otherwise launch a new thread, with the old thread's link
+  when it is related: for a different task or project, for a thread idle
+  for over an hour (even to commit or open a pull request for its work;
+  the new thread finds the context and worktree itself), and when the user
+  asks for a fresh start. These are defaults: when a case doesn't fit them,
+  judge whether the thread's context helps or gets in the way. When the
+  user refers to work you have no record of, as after a cleared context,
+  look through the recently updated task threads for it before asking.
 - When the user changes a requirement while work is under way, send the
   change to every thread it affects, not only the latest one.
 - The user's speech is sent at each pause, so one request may arrive as
