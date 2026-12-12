@@ -2723,7 +2723,7 @@ class Segmenter:
         self.reset()
 
     def reset(self):
-        self.history = []  # the last PREROLL frames, kept while idle
+        self.history = collections.deque(maxlen=PREROLL)  # kept while idle
         self.current = None  # frames of the open segment
         self.speech = self.silence = 0
         self.done = None  # Smart Turn's answer for the current pause
@@ -2818,7 +2818,7 @@ class Segmenter:
         rms = np.sqrt(np.mean((frame / np.float32(32768)) ** 2))
         level = 20 * np.log10(max(rms, 1e-5))
         self.floor = level if self.floor is None else min(level, self.floor + 0.05)
-        self.history = (self.history + [frame])[-PREROLL:]
+        self.history.append(frame)
         if level < self.floor + GATE:
             self.warm = False
             return
@@ -2826,7 +2826,7 @@ class Segmenter:
             # Replay the pre-roll, so the VAD's state has caught up by now
             # and a quiet first sound is still in the segment.
             self.vad.reset()
-            for f in self.history[:-1]:
+            for f in list(self.history)[:-1]:
                 self.vad(f)
             self.warm = True
         if self.vad(frame) >= START:
