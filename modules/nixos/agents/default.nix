@@ -10,9 +10,6 @@
 let
   cfg = config.my.programs.agents;
   llmAgents = pkgs.llm-agents;
-  codexMcpServers = lib.recursiveUpdate (lib.mapAttrs (
-    _: server: removeAttrs server [ "type" ]
-  ) cfg.mcpServers) cfg.codex.mcpServers;
 
   wrappers = pkgs.callPackage ./wrappers.nix {
     claude-code = llmAgents.claude-code;
@@ -78,11 +75,6 @@ in
       default = { };
       description = "Codex config.toml settings for this host, passed as `-c` flags.";
     };
-    codex.mcpServers = lib.mkOption {
-      type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
-      default = { };
-      description = "Codex-specific MCP server settings, merged over shared servers.";
-    };
     codex.ownedSettings = lib.mkOption {
       type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
       default = { };
@@ -111,9 +103,10 @@ in
     # cooklang with no url ("invalid transport", codex 0.172). Over a file
     # layer the same override merges in. Unlike the flag, ~/.codex/config.toml
     # now overrides these.
-    environment.etc."codex/config.toml" = lib.mkIf (codexMcpServers != { }) {
+    environment.etc."codex/config.toml" = lib.mkIf (cfg.mcpServers != { }) {
+      # Codex has no `type`; it tells the transport from `url` or `command`.
       source = (pkgs.formats.toml { }).generate "codex-config.toml" {
-        mcp_servers = codexMcpServers;
+        mcp_servers = lib.mapAttrs (_: server: removeAttrs server [ "type" ]) cfg.mcpServers;
       };
     };
     my.programs.agents = {
