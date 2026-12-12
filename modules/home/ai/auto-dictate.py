@@ -672,21 +672,33 @@ class Parakeet:
         data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
         self.config = json.dumps({"model": str(data / "voxtype/models" / args.model)})
         self.proc = None
+        self.ready = False
 
     def start(self):
+        """Start the worker loading the model; wait() waits for it."""
         self.proc = subprocess.Popen(
             [args.worker, "--engine", "parakeet", "--config-json", self.config],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-        if self.proc.stdout.readline().strip() != b"READY":
-            raise RuntimeError("the GGUF worker did not start")
+        self.ready = False
+
+    def wait(self):
+        if not self.ready:
+            if self.proc.stdout.readline().strip() != b"READY":
+                # Reaped, so the next request starts a new one.
+                self.proc.kill()
+                self.proc.wait()
+                self.proc = None
+                raise RuntimeError("the GGUF worker did not start")
+            self.ready = True
 
     def send(self, audio):
         """Start transcribing; receive() waits for it, so work can go between."""
         if self.proc is None or self.proc.poll() is not None:
             self.start()
+        self.wait()
         x = (audio / np.float32(32768)).astype("<f4")
         self.proc.stdin.write(struct.pack("<I", len(x)) + x.tobytes())
         self.proc.stdin.flush()
@@ -2382,7 +2394,8 @@ segments = queue.Queue()
 
 def worker(probe):
     # Loaded here rather than at start, so the microphone is open meanwhile:
-    # langid alone takes about 2 s to unpickle its model.
+    # langid alone takes about 2 s to unpickle its model. The worker loads
+    # Parakeet in its own process meanwhile.
     transcribe = Parakeet()
     transcribe.start()
     listener = Listener()
@@ -2394,6 +2407,7 @@ def worker(probe):
     identifier.set_languages(LANGUAGES)
     with open(args.words, encoding="latin-1") as f:
         vocabulary = {line.strip().lower() for line in f}
+    transcribe.wait()  # a worker that can't load fails the unit now
     utterance = Utterance()
     last_end = None
     # A lone word's, or unfinished text's, (audio, start, end, joined,
