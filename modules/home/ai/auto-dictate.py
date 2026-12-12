@@ -143,7 +143,7 @@ MAX_UTTERANCE = frames(30)  # this much audio not yet final starts a new one
 SAME_TIME = 240  # ms two passes may place the same word apart, 3 encoder frames
 SENTENCE_END = (".", "?", "!")
 
-IDLE_POLL = 0.5  # seconds between reads, and charger checks, while idle...
+IDLE_POLL = 0.5  # seconds between reads while idle...
 ACTIVE_POLL = 0.05  # ...while a segment is open
 
 # The 25 Parakeet writes: with fewer, its other output is forced onto one of
@@ -1245,6 +1245,9 @@ class Speaker:
         self.tts = None
         self.queue = queue.Queue()
         self.lock = threading.Lock()
+        # Notified when a sentence is queued: run() waits on it while idle,
+        # rather than waking 20 times a second for nothing.
+        self.queued = threading.Condition(self.lock)
         self.generation = 0  # bumped by stop(), which drops what is queued
         self.player = None  # pw-play, while a reply is read
         self.player_name = None
@@ -1300,6 +1303,7 @@ class Speaker:
                         self.queue.put((generation, part, reply))
                 else:
                     self.queue.put((generation, sentence.strip(), reply))
+            self.queued.notify()
 
     @property
     def busy(self):
@@ -1378,6 +1382,7 @@ class Speaker:
             rest, self.held = self.held[1], None
             for sentence, reply in rest:
                 self.queue.put((self.generation, sentence, reply))
+            self.queued.notify()
         log(f"  resumed, {len(rest)} sentences")
         return True
 
@@ -1479,6 +1484,9 @@ class Speaker:
             log(f"speech failed to load: {e}")
             self.tts = None
         while True:
+            with self.lock:
+                while self.held is None and self.player is None and self.queue.empty():
+                    self.queued.wait()
             held = self.held  # set to None by other threads
             if held is not None:
                 # Waiting on whether the speech that cut it off was meant
@@ -1593,7 +1601,8 @@ class Voice:
         # The thread when last read: working (for wait()) includes "waiting",
         # idle while background tasks run, which T3 won't restart; running
         # doesn't; active (for the hum) also leaves out waiting on a thread.
-        self.working = self.running = self.active = False
+        self.working = self.running = False
+        self.active = threading.Event()  # the hum waits on it
         self.fresh = set()  # titles whose next message starts a fresh session
         self.last = None  # (thread, the end of its speech) of the last message
         self.reply = ""  # the reply read last, all of it, for "repeat that"
@@ -1603,6 +1612,9 @@ class Voice:
         # Bumped by each send: a read of the thread begun before it must
         # neither read aloud nor move `after`, or a reply is read again.
         self.sent = 0
+        # Set by each send, so read() reads the thread at once rather than
+        # after its idle poll, and waits for the first.
+        self.sent_event = threading.Event()
         threading.Thread(target=self.read, daemon=True).start()
         threading.Thread(target=self.hum, daemon=True).start()
 
@@ -1631,8 +1643,10 @@ class Voice:
 
         player, i = None, 0
         while True:
+            if player is None:
+                self.active.wait()  # no turn running: nothing to hum for
             on = (
-                self.active
+                self.active.is_set()
                 and settings["readAloud"]
                 and settings["soundCues"]
                 and not args.dry_run
@@ -1778,6 +1792,7 @@ class Voice:
             self.sent += 1
             self.thread, self.spoken, self.aloud = thread, {}, True
             self.after = last[-1]["position"] if last else -1
+        self.sent_event.set()
         log(f"  voice: following {thread}")
         self.complained = None
 
@@ -1819,7 +1834,8 @@ class Voice:
                     self.aloud,
                 )
             if thread is None:
-                time.sleep(POLL_RUNNING)
+                self.sent_event.wait()
+                self.sent_event.clear()
                 continue
             # Messages only, and every page of them (hasMore: T3 ends a page
             # near 20,000 characters). As activity, a background agent's item,
@@ -1845,13 +1861,16 @@ class Voice:
                 info = result["thread"]
                 status = info["status"]
             except (T3Error, LookupError, TypeError, ValueError) as e:
-                self.active = False  # no hum for a thread it can't see
+                self.active.clear()  # no hum for a thread it can't see
                 self.complain(e)
                 time.sleep(POLL_IDLE)
                 continue
             self.running = status in ("preparing", "queued", "starting", "running")
             self.working = working = self.running or status == "waiting"
-            self.active = self.running and not info.get("blockedOnThreadWait")
+            if self.running and not info.get("blockedOnThreadWait"):
+                self.active.set()
+            else:
+                self.active.clear()
             # Dealt with: the messages up to the first still streaming. Their
             # positions are the activity's, so they skip numbers. A user
             # message without SPOKEN was typed (or sent by another thread):
@@ -1869,11 +1888,12 @@ class Voice:
             with self.lock:
                 if self.thread == thread and self.sent == sent and done != after:
                     self.after, self.aloud = done, done_aloud
-            time.sleep(
+            self.sent_event.wait(
                 POLL_RUNNING
                 if working or info.get("pendingBackgroundTasks")
                 else POLL_IDLE
             )
+            self.sent_event.clear()
 
     def speak(self, thread, sent, item, finished):
         """Queue the item's text not yet queued: while it streams, up to its
@@ -2875,13 +2895,14 @@ def microphone_frames(segmenter):
         fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, 1 << 20)
         emit("listening")
         pending = b""
-        mains = on_mains()
+        mains, checked = on_mains(), time.monotonic()
         while True:
             # A drop from mains to battery, not battery as such: started on
-            # battery, it keeps going.
-            mains, was = on_mains(), mains
-            if was and not mains:
-                raise Unplugged
+            # battery, it keeps going. Once a second, not on every read.
+            if time.monotonic() - checked >= 1:
+                mains, was, checked = on_mains(), mains, time.monotonic()
+                if was and not mains:
+                    raise Unplugged
             # Check often enough to duck when speech starts and to commit on time.
             idle = segmenter.idle and commit_at is None and not speaking
             time.sleep(IDLE_POLL if idle else ACTIVE_POLL)
