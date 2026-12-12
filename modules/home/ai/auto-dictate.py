@@ -24,6 +24,8 @@ A segment is typed only if
 - it is English: every word in WORDS, or more than SHORT_WORDS and langid
   says so (langid weighs letters, which takes many words);
 - no other app records the microphone (a call, voxtype's own dictation).
+--language-probe scores, from Parakeet's encoder output, how English a
+segment sounds (see LanguageProbe), for the log only: no verdict uses it.
 A lone word other than LONE_WORDS is held and judged with what follows, as
 is a segment Smart Turn said is unfinished that can't be typed alone yet,
 unless it is clearly not English (MAX_ENGLISH): held, the user's German
@@ -65,7 +67,7 @@ Usage: auto-dictate VAD_ONNX TURN_ONNX SPEAKER_ONNX ECHO_ONNX GGUF_WORKER
                     [--dry-run] [--keypresses FILE] [--segments DIR]
                     [--profile DIR] [--coordinator-project NAME
                     --tts DIR --t3-token FILE] [--coordinator-thread ID]
-                    [--settings FILE]
+                    [--settings FILE] [--language-probe FILE]
 
 SPEAKER_ONNX is TitaNet-small as sherpa-onnx exports it, ECHO_ONNX Brouhaha
 exported by brouhaha-export.py. MODEL is a file name in voxtype's model
@@ -331,6 +333,9 @@ p.add_argument(
     "--coordinator-thread", help="with --file: T3 thread to send each segment to"
 )
 p.add_argument("--settings", help="JSON file of the bar's switches")
+p.add_argument(
+    "--language-probe", help="JSON linear probe on Parakeet's encoder output"
+)
 args = p.parse_args()
 if args.keypresses:
     CONTINUE = CONTINUE_WATCHED
@@ -709,12 +714,54 @@ def microphone():
     }
 
 
+class LanguageProbe:
+    """How English a segment sounds, from Parakeet's encoder output averaged
+    over time: a linear score, English above zero and German below, logged
+    beside Parakeet's confidence to compare the two. No verdict uses it.
+
+    The file is JSON: "model", the voxtype model it was fitted on, which
+    must be MODEL, "coef" and "intercept", and optionally "mean" and
+    "scale", which standardise the features first, and "name". `scorer`,
+    the name and the file's hash, goes with every score, so those of
+    different probes are never mixed up."""
+
+    def __init__(self, path, model):
+        raw = Path(path).read_bytes()
+        data = json.loads(raw)
+        if data.get("model") != model:
+            raise ValueError(f"fitted on {data.get('model')!r}, not {model!r}")
+        self.coef = np.asarray(data["coef"], np.float64)
+        n = self.coef.shape
+        self.mean = np.asarray(data.get("mean", np.zeros(n)), np.float64)
+        self.scale = np.asarray(data.get("scale", np.ones(n)), np.float64)
+        self.intercept = float(data["intercept"])
+        if (
+            self.coef.ndim != 1
+            or self.mean.shape != n
+            or self.scale.shape != n
+            or not np.isfinite(
+                [*self.coef, *self.mean, *self.scale, self.intercept]
+            ).all()
+            or not self.scale.all()
+        ):
+            raise ValueError("coef, mean and scale must be finite, of one length")
+        name = data.get("name") or Path(path).stem
+        self.scorer = f"{name}@{hashlib.sha256(raw).hexdigest()[:8]}"
+
+    def __call__(self, features):
+        x = np.asarray(features, np.float64)
+        if x.shape != self.coef.shape or not np.isfinite(x).all():
+            raise ValueError(f"{x.shape[0] if x.ndim == 1 else x.shape} features")
+        return float(self.intercept + self.coef @ ((x - self.mean) / self.scale))
+
+
 class Parakeet:
     """voxtype's GGUF worker, with the model loaded once and kept.
 
     Protocol (crates/gguf-worker in voxtype): READY once the model is loaded,
     then per request a u32 sample count and that many f32 samples at 16 kHz
-    in, one JSON line out. Returns the text and each word's confidence.
+    in, one JSON line out. Returns the text, each word's confidence and, with
+    a language probe, its score.
     """
 
     def __init__(self):
@@ -722,14 +769,27 @@ class Parakeet:
         self.config = json.dumps({"model": str(data / "voxtype/models" / args.model)})
         self.proc = None
         self.ready = False
+        self.probe = None
+        if args.language_probe:
+            try:
+                self.probe = LanguageProbe(args.language_probe, args.model)
+                log(f"language probe {self.probe.scorer}")
+            except Exception as e:  # dictation goes on unscored
+                log(f"language probe not loaded: {e}")
 
     def start(self):
         """Start the worker loading the model; wait() waits for it."""
+        env = os.environ.copy()
+        if self.probe is not None:
+            # The mean of the encoder output the decoder already read, in
+            # each reply: our patch to the worker and transcribe.cpp.
+            env["VOXTYPE_GGUF_ENCODER_MEAN"] = "1"
         self.proc = subprocess.Popen(
             [args.worker, "--engine", "parakeet", "--config-json", self.config],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            env=env,
         )
         self.ready = False
 
@@ -757,6 +817,9 @@ class Parakeet:
         return self.receive()
 
     def receive(self):
+        """The text, its words and, with a probe, (scorer, score), the score
+        None where there is none: a pass too long for one window, a worker
+        without the patch, or a failure."""
         reply = json.loads(self.proc.stdout.readline() or b"{}")
         if not reply.get("ok"):
             log(f"transcription failed: {reply.get('error', 'worker exited')}")
@@ -765,8 +828,19 @@ class Parakeet:
             self.proc.kill()
             self.proc.wait()
             self.proc = None
-            return "", []
-        return reply["text"].strip(), reply.get("words", [])
+            return "", [], None
+        return reply["text"].strip(), reply.get("words", []), self.language(reply)
+
+    def language(self, reply):
+        if self.probe is None:
+            return None
+        score = None
+        if (features := reply.get("encoder_mean")) is not None:
+            try:
+                score = self.probe(features)
+            except Exception as e:  # the segment is judged all the same
+                log(f"  language score failed: {e}")
+        return self.probe.scorer, score
 
 
 class Listener:
@@ -2524,7 +2598,7 @@ def judge(
         if on_voice is not None:
             on_voice(similar, c50)
     finally:
-        whole, all_words = transcribe.receive()
+        whole, all_words, language = transcribe.receive()
     if before is not None and not all_words:
         # Failed, or too long for one pass, which leaves out the words'
         # timing: the segment alone, then.
@@ -2572,6 +2646,11 @@ def judge(
         unsure.append(f"weakest third {third:.2f}")
     scores = f"top {top:.2f} weakest third {third:.2f}, "
     scores += ("" if similar is None else f"voice {similar:.2f} ") + f"C50 {c50:.0f}"
+    # The probe's score, for the log only: of all Parakeet heard, as "p" is,
+    # and "none" where it gave none, never 0.
+    if language is not None:
+        scorer, score = language
+        scores += f", lang {scorer} " + ("none" if score is None else f"{score:+.3f}")
 
     def verdict(kind, why, result):
         # Only typed text, the user's English, is logged as it is, ending
@@ -2579,7 +2658,7 @@ def judge(
         # The segment's own words only: what it continues was logged.
         said = f"type: {text!r}" if kind == "typed" else digest(text)
         log(f"{head} {kind}, {why}, {scores}, {said}")
-        report(kind, why, text, scores)
+        report(kind, why, text, scores, language)
         return result
 
     def skip(why, result):
@@ -2747,8 +2826,10 @@ def worker(probe):
                         return
                 barged = probe.confirm(segment.probe, similar, c50)
 
-        def report(verdict, why, text, scores):
+        def report(verdict, why, text, scores, language=None):
             note.update(verdict=verdict, reason=why, text=text, scores=scores)
+            if language is not None:  # its score null where it gave none
+                note.update(zip(("language_scorer", "language_score"), language))
             # Typed text is on screen already; only what wasn't typed, to
             # tell why.
             if verdict != "typed":

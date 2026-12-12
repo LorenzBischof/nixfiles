@@ -241,7 +241,7 @@ class PlaybackTests(unittest.TestCase):
 
         def result():
             self.player.kill.assert_called_once()
-            return "Keep working.", []
+            return "Keep working.", [], None
 
         transcribe.receive.side_effect = result
         listener = Mock(return_value=(0.8, 20))
@@ -874,17 +874,21 @@ GERMAN = "ich habe heute leider keine zeit".split()
 
 
 class Transcribe:
-    def __init__(self, said=ENGLISH):
-        self.said, self.sent = said, []
+    def __init__(self, said=ENGLISH, language=None):
+        self.said, self.sent, self.language = said, [], language
 
     def send(self, audio):
         self.sent.append(len(audio))
 
     def receive(self):
-        return " ".join(self.said).capitalize() + ".", [
-            {"text": w, "t0": i * 100, "t1": i * 100 + 90, "p": 0.99}
-            for i, w in enumerate(self.said)
-        ]
+        return (
+            " ".join(self.said).capitalize() + ".",
+            [
+                {"text": w, "t0": i * 100, "t1": i * 100 + 90, "p": 0.99}
+                for i, w in enumerate(self.said)
+            ],
+            self.language,
+        )
 
 
 class Listener:
@@ -1013,6 +1017,7 @@ class JudgeTests(unittest.TestCase):
         transcribe.receive = lambda: (
             "Ich habe heute leider keine zeit.",
             [{"text": w, "t0": 0, "t1": 90, "p": 0.5} for w in GERMAN],
+            None,
         )
         out, _, reports = self.judge(Listener(0.6), transcribe, unfinished=True)
         self.assertEqual(out[:3], ("", out[1], False))
@@ -1033,6 +1038,7 @@ class JudgeTests(unittest.TestCase):
                 {"text": w, "t0": t, "t1": t + 200, "p": 0.99}
                 for w, t in (("Look", 0), ("at", 300), ("it,", 600), ("too.", 2100))
             ],
+            None,
         )
         out, t, reports = self.judge(
             Listener(0.6), transcribe, before=np.zeros(32000, np.int16)
@@ -1045,7 +1051,10 @@ class JudgeTests(unittest.TestCase):
     def test_joined_segment_is_no_command_when_judged_alone(self):
         transcribe = Transcribe(["stop"])
         replies = iter(
-            [("", []), ("Stop.", [{"text": "Stop.", "t0": 0, "t1": 90, "p": 0.5}])]
+            [
+                ("", [], None),
+                ("Stop.", [{"text": "Stop.", "t0": 0, "t1": 90, "p": 0.5}], None),
+            ]
         )
         transcribe.receive = lambda: next(replies)
         with patch.object(dictate, "voice", Mock()):
@@ -1060,6 +1069,76 @@ class JudgeTests(unittest.TestCase):
         self.assertIsNone(out[0])
         self.assertEqual(reports[0][0], "skipped")
         self.assertNotIn("clearly", reports[0][1])
+
+    def test_language_score_logged_never_decides(self):
+        for said, score, verdict in (
+            (GERMAN, 3.0, "skipped"),
+            (ENGLISH, -5.0, "typed"),
+            (ENGLISH, None, "typed"),
+        ):
+            with self.subTest(score=score):
+                dictate.log.reset_mock()
+                language = ("probe@0123abcd", score)
+                _, _, reports = self.judge(Listener(0.6), Transcribe(said, language))
+                self.assertEqual(reports[0][0], verdict)
+                self.assertEqual(reports[0][4], language)
+                logged = "none" if score is None else f"{score:+.3f}"
+                self.assertIn(f"C50 20, lang probe@0123abcd {logged}", reports[0][3])
+                self.assertIn(reports[0][3], dictate.log.call_args.args[0])
+
+    def test_no_probe_no_language(self):
+        _, _, reports = self.judge(Listener(0.6))
+        self.assertIsNone(reports[0][4])
+        self.assertNotIn("lang", reports[0][3])
+
+
+class LanguageProbeTests(unittest.TestCase):
+    MODEL = "parakeet-ultra-Q8_0.gguf"
+
+    def probe(self, **data):
+        data = {"model": self.MODEL, "coef": [1.0, -2.0], "intercept": 0.5} | data
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(data, f)
+        self.addCleanup(Path(f.name).unlink)
+        return dictate.LanguageProbe(f.name, self.MODEL)
+
+    def test_linear_score_standardised(self):
+        probe = self.probe(name="fleurs", mean=[1.0, 1.0], scale=[2.0, 0.5])
+        # 0.5 + 1 * (3 - 1) / 2 - 2 * (2 - 1) / 0.5
+        self.assertAlmostEqual(probe([3.0, 2.0]), -2.5)
+        self.assertRegex(probe.scorer, r"^fleurs@[0-9a-f]{8}$")
+
+    def test_scorer_changes_with_the_weights(self):
+        self.assertNotEqual(
+            self.probe(name="p").scorer, self.probe(name="p", intercept=1).scorer
+        )
+
+    def test_refuses_another_model_or_bad_weights(self):
+        for data in (
+            {"model": "parakeet-tdt-0.6b-v3.gguf"},
+            {"mean": [0.0]},
+            {"scale": [1.0, 0.0]},
+            {"coef": [1.0, float("nan")]},
+        ):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                self.probe(**data)
+
+    def test_features_must_fit(self):
+        probe = self.probe()
+        for features in ([1.0], [1.0, float("nan")], [[1.0, 2.0]]):
+            with self.subTest(features=features), self.assertRaises(ValueError):
+                probe(features)
+
+    def test_reply_without_features_or_failing_scores_none(self):
+        parakeet = dictate.Parakeet.__new__(dictate.Parakeet)
+        parakeet.probe = None
+        self.assertIsNone(parakeet.language({"encoder_mean": [1.0, 2.0]}))
+        parakeet.probe = self.probe()
+        scorer = parakeet.probe.scorer
+        with patch.object(dictate, "log", Mock()):
+            self.assertEqual(parakeet.language({}), (scorer, None))
+            self.assertEqual(parakeet.language({"encoder_mean": [1.0]}), (scorer, None))
+        self.assertEqual(parakeet.language({"encoder_mean": [1.0, 0.0]}), (scorer, 1.5))
 
 
 class UtteranceTests(unittest.TestCase):
