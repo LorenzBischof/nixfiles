@@ -1096,8 +1096,7 @@ class T3:
 def speakable(text):
     """The text as it should sound: Markdown taken out, code and tables left
     to the screen. The coordinator instructions ask for none of it, but a reply
-    may still carry some. A streaming reply's text is final up to the first
-    markup still open (OPEN_MARKUP), so speak() reads only that far."""
+    may still carry some."""
     text = re.sub(r"```.*?(?:```|$)", " ", text, flags=re.S)
     text = "\n".join(
         line for line in text.splitlines() if not line.lstrip().startswith("|")
@@ -1109,11 +1108,6 @@ def speakable(text):
     text = re.sub(r"(\*\*|\*)(\S(?:.*?\S)?)\1", r"\2", text)
     text = re.sub(r"(?<!\w)(__|_)(\S(?:.*?\S)?)\1(?!\w)", r"\2", text)  # not snake_case
     return re.sub(r"\s+", " ", text).strip()
-
-
-# What speakable() leaves of markup not closed yet, as a link or emphasis
-# streaming in: the text from there on may still change.
-OPEN_MARKUP = re.compile(r"\*|`|\[|(?<!\w)_")
 
 
 SENTENCE = re.compile(r"(?<=[.!?])\s+")
@@ -1579,9 +1573,12 @@ class Voice:
 
     While a T3 window, focused or not, shows a coordinator thread (its
     title is "project / thread title"), the user's English is sent to that
-    thread through T3's MCP endpoint, an utterance at a time, and its new assistant text
-    is read aloud as it streams, until another thread is talked to or the
-    user types to this one: replies to a typed message stay silent. A chime
+    thread through T3's MCP endpoint, an utterance at a time, and each of
+    its turns' reply is read aloud once the turn completes, until another
+    thread is talked to or the user types to this one: replies to a typed
+    message stay silent. The reply is a turn's last assistant message; the
+    ones before it are progress notes ("I'll check the logs") that T3
+    collapses under the reply, so they stay on screen only. A chime
     says a message is going; a soft hum, that the agent is running a turn.
     A message within RESTART of the last one to the thread restarts its turn.
 
@@ -1599,7 +1596,7 @@ class Voice:
         self.lock = threading.Lock()
         self.thread = None  # the T3 thread read aloud
         self.after = None  # its items up to this position are dealt with
-        self.spoken = {}  # item id: how much of its speakable text is queued
+        self.spoken = set()  # the item ids of the replies queued
         self.complained = None  # the last error told, so it is told once
         # The thread when last read: working (for wait()) includes "waiting",
         # idle while background tasks run, which T3 won't restart; running
@@ -1793,7 +1790,7 @@ class Voice:
             return
         with self.lock:
             self.sent += 1
-            self.thread, self.spoken, self.aloud = thread, {}, True
+            self.thread, self.spoken, self.aloud = thread, set(), True
             self.after = last[-1]["position"] if last else -1
         self.sent_event.set()
         log(f"  voice: following {thread}")
@@ -1827,7 +1824,7 @@ class Voice:
         return named[-1]["threadId"] if named else None
 
     def read(self):
-        """Read the followed thread's new assistant text aloud as it comes."""
+        """Read each finished turn's reply in the followed thread aloud."""
         while True:
             with self.lock:
                 thread, after, sent, aloud = (
@@ -1874,18 +1871,38 @@ class Voice:
                 self.active.set()
             else:
                 self.active.clear()
-            # Dealt with: the messages up to the first still streaming. Their
-            # positions are the activity's, so they skip numbers. A user
-            # message without SPOKEN was typed (or sent by another thread):
-            # what follows it stays silent until the next spoken one.
+            # A turn's reply is its last assistant message, known only once
+            # the turn is over: until then each message may yet be followed
+            # by a tool call, which makes it a progress note. A turn that
+            # didn't complete (restarted by a later message, or failed) is
+            # read not at all. T3 marks neither kind on the message itself.
+            runs = {run["runId"]: run["status"] for run in result.get("recentRuns", [])}
+            active = info.get("activeRunId")
+            replies = {
+                item.get("runId"): item["itemId"]
+                for item in items
+                if item["type"] == "assistant_message"
+            }
+            # Dealt with: the messages up to the first of a turn still under
+            # way. Their positions are the activity's, so they skip numbers.
+            # A user message without SPOKEN was typed (or sent by another
+            # thread): what follows it stays silent until the next spoken one.
             done, done_aloud, settled = after, aloud, True
             for item in items:
-                finished = item["status"] != "running"
+                run = item.get("runId")
+                over = run is None or run != active
                 if item["type"] == "user_message":
                     aloud = item["text"].rstrip().endswith(SPOKEN)
-                elif item["type"] == "assistant_message" and aloud:
-                    self.speak(thread, sent, item, finished)
-                settled = settled and finished
+                elif (
+                    item["type"] == "assistant_message"
+                    and aloud
+                    and over
+                    and item["status"] != "running"
+                    and replies[run] == item["itemId"]
+                    and runs.get(run, "completed") == "completed"
+                ):
+                    self.speak(thread, sent, item)
+                settled = settled and over and item["status"] != "running"
                 if settled:
                     done, done_aloud = item["position"], aloud
             with self.lock:
@@ -1898,25 +1915,17 @@ class Voice:
             )
             self.sent_event.clear()
 
-    def speak(self, thread, sent, item, finished):
-        """Queue the item's text not yet queued: while it streams, up to its
-        last sentence end; once finished, all of it."""
+    def speak(self, thread, sent, item):
+        """Queue a finished reply, unless it was queued already."""
         text = speakable(item["text"])
         with self.lock:
             if self.thread != thread or self.sent != sent:
                 return
-            self.reply = text
-            start = self.spoken.get(item["itemId"], 0)
-            end = len(text)
-            if not finished:
-                open_ = OPEN_MARKUP.search(text)
-                final = text[: open_.start()] if open_ else text
-                ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", final)]
-                end = max([e for e in ends if e > start], default=start)
-            if end <= start:
+            if item["itemId"] in self.spoken or not text:
                 return
-            self.spoken[item["itemId"]] = end
-        self.speaker.say(text[start:end], reply=(sent, item["itemId"]))
+            self.reply = text
+            self.spoken.add(item["itemId"])
+        self.speaker.say(text, reply=(sent, item["itemId"]))
 
 
 def focused_window(nodes):
