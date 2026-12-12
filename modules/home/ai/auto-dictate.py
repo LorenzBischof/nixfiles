@@ -598,14 +598,37 @@ def pw_dump():
             ["pw-dump"], capture_output=True, text=True, timeout=5
         ).stdout
         return json.loads(out)
-    except (ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return []
+
+
+class PipeWire:
+    """pw_dump() as of the last speech onset. It is asked for then, on a
+    thread of its own, so judging the segment doesn't wait for it: a call
+    starting while one segment is spoken changes nothing."""
+
+    def __init__(self):
+        self.pool = concurrent.futures.ThreadPoolExecutor(1)
+        self.future = None
+
+    def refresh(self):
+        # One at a time: onsets while one runs share its answer, rather
+        # than queue up behind a pw-dump that hangs.
+        if self.future is None or self.future.done():
+            self.future = self.pool.submit(pw_dump)
+
+    def objects(self):
+        future = self.future
+        return pw_dump() if future is None else future.result()
+
+
+pipewire = PipeWire()
 
 
 def other_recorder():
     """Name of another app recording from a microphone, if one is: a call,
     or voxtype's own dictation."""
-    for o in pw_dump():
+    for o in pipewire.objects():
         node = (o.get("info") or {}).get("props") or {}
         if node.get("media.class") != "Stream/Input/Audio":
             continue
@@ -622,7 +645,7 @@ def other_recorder():
 def microphone():
     """The microphone auto-dictate hears, behind any filter (echo-cancel, the
     Bluetooth bridge), as its device and port, and its gain in dB."""
-    info = {o["id"]: o.get("info") or {} for o in pw_dump()}
+    info = {o["id"]: o.get("info") or {} for o in pipewire.objects()}
     props = {i: o.get("props") or {} for i, o in info.items()}
     # Links: each node to the node feeding it.
     feeds = {
@@ -2795,6 +2818,8 @@ class Segmenter:
             self.current, self.speech, self.silence = list(self.history), 1, 0
             # Recording first: replies wait on one or the other throughout.
             emit("recording")
+            if not args.file:
+                pipewire.refresh()
             if self.probe is not None:
                 self.probe.start(self.current)
             self.joined = commit_at is not None
