@@ -25,7 +25,9 @@ A segment is typed only if
   says so (langid weighs letters, which takes many words);
 - no other app records the microphone (a call, voxtype's own dictation).
 A lone word other than LONE_WORDS is held and judged with what follows, as
-is a segment Smart Turn said is unfinished that can't be typed alone yet.
+is a segment Smart Turn said is unfinished that can't be typed alone yet,
+unless it is clearly not English (MAX_ENGLISH): held, the user's German
+would be transcribed again with each segment that follows it.
 
 Only typed text, the user's English, is logged as it is, for
 dictation-replacements; any other as digest(). A live segment not typed gets
@@ -150,6 +152,13 @@ LANGUAGES = (
     "bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk".split()
 )
 MIN_CONFIDENCE = 0.8
+# Unfinished text langid gives less than this chance of being English is
+# dropped, not held for what follows, whichever language it guesses: Swiss
+# German often comes out as Swedish, Dutch or Danish. Measured 2026-12-12:
+# none of the user's 180 typed English segments of more than SHORT_WORDS
+# with an unlisted word came under 0.2; it drops 294 of 350 Swiss German
+# segments of more than SHORT_WORDS, where one language at 0.99 dropped 281.
+MAX_ENGLISH = 0.01
 MIN_WORDS = 2  # a single word is too easily misheard as English...
 # ...except these, replies to an agent's question. Parakeet's confidence can't
 # stand in for the list: it is as sure of a lone foreign word as of English.
@@ -2135,6 +2144,18 @@ def is_english(text, identifier, vocabulary):
     return english, f"{lang} {confidence:.2f}, {unknown} unknown words"
 
 
+def foreign(text, identifier, vocabulary):
+    """Whether the text is clearly not English, as its likeliest language
+    and English's chance, "de 0.98, en 0.000"; None if it could be."""
+    if len(WORD.findall(text)) <= SHORT_WORDS or not unknown_words(text, vocabulary):
+        return None
+    ranked = identifier.rank(text)
+    english = dict(ranked).get("en", 0.0)
+    if english >= MAX_ENGLISH:
+        return None
+    lang, confidence = ranked[0]
+    return f"{lang} {confidence:.2f}, en {english:.3f}"
+
 
 def judge(
     audio,
@@ -2261,6 +2282,11 @@ def judge(
     def skip(why, result):
         # Up to MAX_SEGMENT, as one segment held through the pauses would be.
         if unfinished and len(audio) < MAX_SEGMENT * FRAME:
+            # Clearly another language, it won't turn English with what
+            # follows, and held it would keep the worker on it: skipped as
+            # finished text would be, and what follows is judged on its own.
+            if lang := foreign(whole, identifier, vocabulary):
+                return verdict("skipped", f"{why}, clearly not English, {lang}", result)
             return verdict("held", f"unfinished, {why}", ("", words, True, None))
         return verdict("skipped", why, result)
 
