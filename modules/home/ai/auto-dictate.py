@@ -193,6 +193,10 @@ WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")  # letters, with "don't" as one w
 # (others' that day: 0.10 and 0.14). Re-measure on other days, distances and
 # voices.
 PROFILE_SECONDS = 3  # the user's segments this long or more make the profile
+PROFILE_CACHE = (
+    Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    / "auto-dictate/profile.npz"
+)
 MIN_VOICE = 0.35  # cosine to the profile
 MIN_C50 = 9  # dB
 ECHO_SECONDS = 6  # Brouhaha's training window; shorter audio is tiled up to it
@@ -721,17 +725,51 @@ class Listener:
         self.pool = concurrent.futures.ThreadPoolExecutor(1)
         self.lock = threading.Lock()
         self.profile = None
-        if not args.profile:
-            return
+        if args.profile:
+            self.profile = self.load_profile(Path(args.profile))
+
+    def load_profile(self, directory):
+        """The mean voice of the segments in the directory, from PROFILE_CACHE
+        while neither they nor the model changed: computed, it runs TitaNet
+        over all of them, 830 s of audio and 25 s of CPU on the vps
+        (2026-12-12), at every start."""
+        paths = sorted(directory.glob("*.wav"))
+        key = hashlib.sha256(
+            json.dumps(
+                [args.speaker, PROFILE_SECONDS, str(directory.resolve())]
+                + [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in paths]
+            ).encode()
+        ).hexdigest()
+        try:
+            with np.load(PROFILE_CACHE, allow_pickle=False) as cached:
+                if str(cached["key"]) == key:
+                    log(f"voice profile from {int(cached['count'])} segments, cached")
+                    return cached["profile"] if cached["count"] else None
+        except FileNotFoundError:
+            pass
+        except Exception as e:  # a corrupt cache is built again, never fatal
+            log(f"voice profile cache unreadable: {e}")
         voices = []
-        for path in sorted(Path(args.profile).glob("*.wav")):
+        for path in paths:
             with wave.open(str(path)) as w:
                 audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
             if len(audio) >= PROFILE_SECONDS * RATE:
                 voices.append(self.voice(audio))
-        if voices:
-            self.profile = self.unit(np.mean(voices, axis=0))
-        log(f"voice profile from {len(voices)} segments in {args.profile}")
+        profile = self.unit(np.mean(voices, axis=0)) if voices else None
+        log(f"voice profile from {len(voices)} segments in {directory}")
+        try:
+            PROFILE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            partial = PROFILE_CACHE.with_suffix(f".{os.getpid()}.npz")
+            np.savez(
+                partial,
+                key=key,
+                count=len(voices),
+                profile=profile if voices else np.zeros(0, np.float32),
+            )
+            partial.replace(PROFILE_CACHE)
+        except OSError as e:
+            log(f"voice profile not cached: {e}")
+        return profile
 
     @staticmethod
     def unit(x):
