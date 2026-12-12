@@ -108,6 +108,7 @@ class PlaybackTests(unittest.TestCase):
             )
             _, held = self.probe.stop()
             self.assertIsNotNone(held)
+            self.assertTrue(self.probe.matched_now())
             self.assertTrue(self.speaker.resume(held))
             self.assertEqual(
                 self.speaker.queue.get_nowait()[1:], ("This is a reply.", "reply-1")
@@ -195,12 +196,14 @@ class PlaybackTests(unittest.TestCase):
             return "Keep working.", []
 
         transcribe.receive.side_effect = result
+        listener = Mock(return_value=(0.8, 20))
+        listener.similar.return_value = 0.8
         with patch.object(dictate, "other_recorder", return_value=None):
             text, *_ = dictate.judge(
                 self.frame,
                 "turn",
                 transcribe,
-                Mock(return_value=(0.8, 20)),
+                listener,
                 Mock(),
                 {"keep", "working"},
                 Mock(),
@@ -249,6 +252,7 @@ class PlaybackTests(unittest.TestCase):
             [],
             generation,
             None,
+            False,
         )
 
     def test_transcription_error_after_completed_match_resumes_reply(self):
@@ -285,7 +289,7 @@ class PlaybackTests(unittest.TestCase):
                 self.player.kill.assert_called_once()
                 generation, barged = self.probe.stop()
                 event = list(self.segment(self.frame, 0, generation))
-                event[-1] = barged
+                event[-2] = barged
                 self.run_worker(tuple(event), judge=lambda *a, **k: verdict)
                 self.assertEqual(
                     self.speaker.queue.get_nowait()[1:],
@@ -354,6 +358,17 @@ class PlaybackTests(unittest.TestCase):
             self.speaker.queue.get_nowait()[1:], ("This is a reply.", "reply-1")
         )
         self.assertIsNone(self.speaker.held)
+
+    def test_worker_passes_live_match_to_judge(self):
+        seen = []
+
+        def judge(audio, *args, live=False, on_voice=None, **kwargs):
+            seen.append((live, callable(on_voice)))
+            return "", [], False, None
+
+        live = (*self.segment(self.frame, 0)[:-1], True)
+        self.run_worker(live, judge=judge)
+        self.assertEqual(seen, [(True, True)])
 
     def test_coordinator_message_without_match_and_manual_stop(self):
         voice = dictate.Voice.__new__(dictate.Voice)
@@ -498,6 +513,146 @@ class DuckVolumeTests(unittest.TestCase):
         ):
             ducking.run()
         self.assertAlmostEqual(gains["second"], dictate.DUCK_GAIN)
+
+
+ENGLISH = "this is a test of dictation".split()
+GERMAN = "ich habe heute leider keine zeit".split()
+
+
+class Transcribe:
+    def __init__(self, said=ENGLISH):
+        self.said, self.sent = said, []
+
+    def send(self, audio):
+        self.sent.append(len(audio))
+
+    def receive(self):
+        return " ".join(self.said).capitalize() + ".", [
+            {"text": w, "t0": i * 100, "t1": i * 100 + 90, "p": 0.99}
+            for i, w in enumerate(self.said)
+        ]
+
+
+class Listener:
+    def __init__(self, similar, profile=True):
+        self.profile = np.ones(3) if profile else None
+        self.value = similar
+        self.similar_calls = 0
+        self.passed = []
+
+    def similar(self, audio):
+        self.similar_calls += 1
+        return self.value
+
+    def __call__(self, audio, similar=None):
+        self.passed.append(similar)
+        if similar is None and self.profile is not None:
+            similar = self.value
+        return similar, 20.0
+
+
+class Identifier:
+    def classify(self, text):
+        german = set(dictate.WORD.findall(text.lower())) & set(GERMAN)
+        return ("de", 1.0) if german else ("en", 0.99)
+
+
+class JudgeTests(unittest.TestCase):
+    def setUp(self):
+        for name, value in (
+            ("other_recorder", Mock(return_value=None)),
+            ("log", Mock()),
+            ("voice", None),
+        ):
+            context = patch.object(dictate, name, value)
+            context.start()
+            self.addCleanup(context.stop)
+
+    def judge(self, listener, transcribe=None, voice_profile=True, **kwargs):
+        settings = {**dictate.SWITCHES, "voiceProfile": voice_profile}
+        transcribe = transcribe or Transcribe()
+        reports = []
+        with patch.object(dictate, "settings", settings):
+            out = dictate.judge(
+                np.zeros(32000, dtype=np.int16),
+                "turn 0.9",
+                transcribe,
+                listener,
+                Identifier(),
+                set(ENGLISH),
+                lambda *r: reports.append(r),
+                **kwargs,
+            )
+        return out, transcribe, reports
+
+    def test_other_voice_not_transcribed(self):
+        out, t, reports = self.judge(Listener(0.1))
+        self.assertEqual(t.sent, [])
+        self.assertEqual(out, (None, [], False, None))
+        self.assertEqual(reports[0][:2], ("skipped", "voice profile 0.10"))
+
+    def test_other_voice_joining_an_utterance_not_transcribed(self):
+        out, t, _ = self.judge(Listener(0.1), before=np.zeros(16000, np.int16))
+        self.assertEqual(t.sent, [])
+        self.assertIsNone(out[0])
+
+    def test_user_transcribed_once_similar_reused(self):
+        listener = Listener(0.6)
+        _, t, reports = self.judge(listener)
+        self.assertEqual(t.sent, [32000])
+        self.assertEqual(listener.similar_calls, 1)
+        self.assertEqual(listener.passed, [0.6])
+        self.assertEqual(reports[0][0], "typed")
+
+    def test_profile_switched_off_still_transcribes(self):
+        listener = Listener(0.1)
+        _, t, reports = self.judge(listener, voice_profile=False)
+        self.assertEqual(t.sent, [32000])
+        self.assertEqual(listener.similar_calls, 0)
+        self.assertEqual(reports[0][0], "typed")
+
+    def test_no_profile_transcribes(self):
+        _, t, reports = self.judge(Listener(None, profile=False))
+        self.assertEqual(t.sent, [32000])
+        self.assertEqual(reports[0][0], "typed")
+
+    def test_live_match_skips_gate_full_check_still_decides(self):
+        listener = Listener(0.1)
+        out, t, reports = self.judge(listener, live=True)
+        self.assertEqual(t.sent, [32000])
+        self.assertEqual(listener.similar_calls, 0)
+        self.assertIsNone(out[0])
+        self.assertEqual(reports[0][:2], ("skipped", "voice profile 0.10"))
+
+    def test_unfinished_german_dropped_not_held(self):
+        out, _, reports = self.judge(Listener(0.6), Transcribe(GERMAN), unfinished=True)
+        self.assertIsNone(out[0])
+        self.assertFalse(out[2])
+        self.assertEqual(reports[0][0], "skipped")
+        self.assertTrue(reports[0][1].endswith("clearly de 1.00"))
+
+    def test_unsure_unfinished_german_dropped_utterance_left_open(self):
+        transcribe = Transcribe(GERMAN)
+        transcribe.receive = lambda: (
+            "Ich habe heute leider keine zeit.",
+            [{"text": w, "t0": 0, "t1": 90, "p": 0.5} for w in GERMAN],
+        )
+        out, _, reports = self.judge(Listener(0.6), transcribe, unfinished=True)
+        self.assertEqual(out[:3], ("", out[1], False))
+        self.assertEqual(reports[0][0], "skipped")
+
+    def test_unfinished_short_text_still_held(self):
+        out, _, reports = self.judge(
+            Listener(0.6), Transcribe(["ich", "habe"]), unfinished=True
+        )
+        self.assertTrue(out[2])
+        self.assertEqual(reports[0][0], "held")
+
+    def test_finished_german_skipped_as_before(self):
+        out, _, reports = self.judge(Listener(0.6), Transcribe(GERMAN))
+        self.assertIsNone(out[0])
+        self.assertEqual(reports[0][0], "skipped")
+        self.assertNotIn("clearly", reports[0][1])
 
 
 if __name__ == "__main__":
