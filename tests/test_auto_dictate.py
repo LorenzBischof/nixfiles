@@ -84,10 +84,10 @@ class PlaybackTests(unittest.TestCase):
                 segmenter.feed(silence)
         self.player.kill.assert_not_called()
         self.assertIsNone(self.speaker.ducking.target)
-        self.assertEqual(dictate.segments.get_nowait()[0], "segment")
+        self.assertIsInstance(dictate.segments.get_nowait(), dictate.Segment)
         for _ in range(dictate.COMMIT_SILENCE):
             segmenter.feed(silence)
-        self.assertEqual(dictate.segments.get_nowait(), ("commit",))
+        self.assertIs(dictate.segments.get_nowait(), dictate.COMMIT)
 
     def test_match_holds_playback_before_notification_returns(self):
         entered, release = threading.Event(), threading.Event()
@@ -241,18 +241,8 @@ class PlaybackTests(unittest.TestCase):
 
     def segment(self, audio, start, generation=None):
         end = start + len(audio) // dictate.FRAME
-        return (
-            "segment",
-            audio,
-            start,
-            end,
-            False,
-            False,
-            "turn",
-            [],
-            generation,
-            None,
-            False,
+        return dictate.Segment(
+            audio, start, end, False, False, "turn", [], generation, None, False
         )
 
     def test_transcription_error_after_completed_match_resumes_reply(self):
@@ -288,9 +278,10 @@ class PlaybackTests(unittest.TestCase):
                 self.probe.check_once()
                 self.player.kill.assert_called_once()
                 generation, barged = self.probe.stop()
-                event = list(self.segment(self.frame, 0, generation))
-                event[-2] = barged
-                self.run_worker(tuple(event), judge=lambda *a, **k: verdict)
+                event = self.segment(self.frame, 0, generation)
+                self.run_worker(
+                    event._replace(barged=barged), judge=lambda *a, **k: verdict
+                )
                 self.assertEqual(
                     self.speaker.queue.get_nowait()[1:],
                     ("This is a reply.", "reply-1"),
@@ -366,7 +357,7 @@ class PlaybackTests(unittest.TestCase):
             seen.append((live, callable(on_voice)))
             return "", [], False, None
 
-        live = (*self.segment(self.frame, 0)[:-1], True)
+        live = self.segment(self.frame, 0)._replace(live=True)
         self.run_worker(live, judge=judge)
         self.assertEqual(seen, [(True, True)])
 
