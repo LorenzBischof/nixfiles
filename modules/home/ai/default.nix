@@ -289,8 +289,9 @@ in
           # "Make it similar to the odd one. Make it similar to the old one."
           # keeps the second; "Scratch that." retracts the sentence before.
           collapse_restarts = true;
-          # auto-dictate joins segments split at a pause by transcribing
-          # them again as one.
+          # It repairs breaks within one transcript, and auto-dictate's
+          # breaks fall between segments, which it cleans one at a time and
+          # never rewrites once typed.
           repair_sentence_breaks = false;
           # Words Parakeet hears the same wrong way every time.
           # `dictation-replacements` suggests more.

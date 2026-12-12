@@ -262,9 +262,9 @@ class PlaybackTests(unittest.TestCase):
     def test_matched_speech_that_is_not_sent_resumes_reply(self):
         words = [{"text": "Chasch"}, {"text": "mer"}, {"text": "hälfe"}]
         for case, verdict in (
-            ("not English", (None, words, False, None)),
-            ("unfinished, held", ("", words, True, None)),
-            ("unsure", ("", words, False, None)),
+            ("not English", (None, words, False)),
+            ("unfinished, held", ("", words, True)),
+            ("unsure", ("", words, False)),
         ):
             with self.subTest(case):
                 self.player.kill.reset_mock()
@@ -290,7 +290,7 @@ class PlaybackTests(unittest.TestCase):
 
     def test_onset_after_held_lone_word_can_hold_reply(self):
         onset = np.concatenate([self.frame] * 2)
-        verdicts = iter([("", [{"text": "so"}], True, None), ("", [], False, None)])
+        verdicts = iter([("", [{"text": "so"}], True), ("", [], False)])
 
         def judge(audio, *args, on_voice=None, **kwargs):
             on_voice(0.1, 20)  # the lone word drags the joined score down
@@ -312,13 +312,12 @@ class PlaybackTests(unittest.TestCase):
             on_voice(0.1, 20)
             judged.append(audio)
             return (
-                ("", [{"text": "so"}], True, None)
+                ("", [{"text": "so"}], True)
                 if len(judged) == 1
                 else (
                     "",
                     [],
                     False,
-                    None,
                 )
             )
 
@@ -355,7 +354,7 @@ class PlaybackTests(unittest.TestCase):
 
         def judge(audio, *args, live=False, on_voice=None, **kwargs):
             seen.append((live, callable(on_voice)))
-            return "", [], False, None
+            return "", [], False
 
         live = self.segment(self.frame, 0)._replace(live=True)
         self.run_worker(live, judge=judge)
@@ -373,7 +372,7 @@ class PlaybackTests(unittest.TestCase):
             patch.object(dictate.args, "coordinator_thread", "thread"),
             patch.object(dictate, "clean", side_effect=lambda text: text),
         ):
-            utterance.add(self.frame, "Keep working.", [], 0, 1, Mock())
+            utterance.add(self.frame, "Keep working.", 0, 1)
             utterance.commit()
         voice.send.assert_called_once()
         self.player.kill.assert_not_called()
@@ -588,7 +587,7 @@ class JudgeTests(unittest.TestCase):
     def test_other_voice_not_transcribed(self):
         out, t, reports = self.judge(Listener(0.1))
         self.assertEqual(t.sent, [])
-        self.assertEqual(out, (None, [], False, None))
+        self.assertEqual(out, (None, [], False))
         self.assertEqual(reports[0][:2], ("skipped", "voice profile 0.10"))
 
     def test_other_voice_joining_an_utterance_not_transcribed(self):
@@ -662,11 +661,118 @@ class JudgeTests(unittest.TestCase):
         self.assertTrue(out[2])
         self.assertEqual(reports[0][0], "held")
 
+    def test_joined_segment_returns_its_own_words(self):
+        transcribe = Transcribe(["look", "at", "it", "too"])
+        transcribe.receive = lambda: (
+            "Look at it, too.",
+            [
+                {"text": w, "t0": t, "t1": t + 200, "p": 0.99}
+                for w, t in (("Look", 0), ("at", 300), ("it,", 600), ("too.", 2100))
+            ],
+        )
+        out, t, reports = self.judge(
+            Listener(0.6), transcribe, before=np.zeros(32000, np.int16)
+        )
+        self.assertEqual(t.sent, [64000])
+        self.assertEqual(out[0], "too.")
+        self.assertEqual(out[1], [{"text": "too.", "t0": 100, "t1": 300, "p": 0.99}])
+        self.assertEqual(reports[0][0], "typed")
+
+    def test_joined_segment_is_no_command_when_judged_alone(self):
+        transcribe = Transcribe(["stop"])
+        replies = iter(
+            [("", []), ("Stop.", [{"text": "Stop.", "t0": 0, "t1": 90, "p": 0.5}])]
+        )
+        transcribe.receive = lambda: next(replies)
+        with patch.object(dictate, "voice", Mock()):
+            out, _, reports = self.judge(
+                Listener(0.6), transcribe, before=np.zeros(16000, np.int16)
+            )
+        self.assertEqual(out[0], "")
+        self.assertEqual(reports[0][0], "skipped")
+
     def test_finished_german_skipped_as_before(self):
         out, _, reports = self.judge(Listener(0.6), Transcribe(GERMAN))
         self.assertIsNone(out[0])
         self.assertEqual(reports[0][0], "skipped")
         self.assertNotIn("clearly", reports[0][1])
+
+
+class UtteranceTests(unittest.TestCase):
+    def setUp(self):
+        self.typed = []
+        for name, value in (
+            ("settings", dictate.SWITCHES.copy()),
+            ("log", Mock()),
+            ("voice", None),
+            ("clean", lambda text: text),
+            ("sway_nodes", Mock(return_value=[{"id": 1, "focused": True}])),
+            ("type_text", lambda old, new: self.typed.append((old, new)) or True),
+            ("press_enter", Mock(return_value=True)),
+        ):
+            context = patch.object(dictate, name, value)
+            context.start()
+            self.addCleanup(context.stop)
+        self.audio = np.zeros(dictate.FRAME, np.int16)
+
+    def test_dictation_is_appended_never_rewritten(self):
+        utterance = dictate.Utterance()
+        utterance.add(self.audio, "I want to.", 0, 10)
+        utterance.add(self.audio, "change it.", 20, 30, joined=True)
+        self.assertEqual(
+            self.typed,
+            [("", "I want to. "), ("I want to. ", "I want to. change it. ")],
+        )
+        self.assertEqual(len(utterance.audio), 2 * dictate.FRAME)
+
+    def test_send_it_presses_enter_after_the_text(self):
+        utterance = dictate.Utterance()
+        utterance.add(self.audio, "Fix the tests.", 0, 10)
+        utterance.add(self.audio, "Send it.", 20, 30)
+        self.assertEqual(self.typed[-1], ("Fix the tests. ", "Fix the tests."))
+        dictate.press_enter.assert_called_once()
+
+    def test_send_it_after_a_filler_leaves_no_space(self):
+        utterance = dictate.Utterance()
+        utterance.add(self.audio, "Fix the tests.", 0, 10)
+        with patch.object(dictate, "clean", lambda text: text.removeprefix("Um, ")):
+            utterance.add(self.audio, "Um, send it.", 20, 30)
+        self.assertEqual(self.typed[-1], ("Fix the tests. ", "Fix the tests."))
+        dictate.press_enter.assert_called_once()
+
+    def test_turn_after_a_commit_starts_its_own_context(self):
+        utterance = dictate.Utterance()
+        utterance.add(self.audio, "First turn.", 0, 10)
+        utterance.committed = True
+        utterance.add(self.audio, "Second turn.", 20, 30)
+        self.assertEqual(len(utterance.audio), dictate.FRAME)
+
+    def test_context_is_capped(self):
+        utterance = dictate.Utterance()
+        long = np.zeros(dictate.MAX_CONTEXT * dictate.FRAME, np.int16)
+        utterance.add(long, "A long one.", 0, 10)
+        utterance.add(self.audio, "and more.", 20, 30, joined=True)
+        self.assertEqual(len(utterance.audio), dictate.FRAME)
+
+    def test_spoken_segments_make_one_message(self):
+        voice = Mock()
+        voice.target.return_value = "thread"
+        voice.fresh = set()
+        voice.playback.return_value = False
+        with (
+            patch.object(dictate, "voice", voice),
+            patch.object(dictate.args, "file", "test.wav"),
+            patch.object(dictate.args, "coordinator_thread", "id"),
+        ):
+            utterance = dictate.Utterance()
+            utterance.add(self.audio, "Look at the logs.", 0, 10)
+            utterance.add(self.audio, "and the tests.", 20, 30, joined=True)
+            utterance.commit()
+        self.assertEqual(self.typed, [])
+        self.assertEqual(
+            voice.send.call_args.args[0],
+            "Look at the logs. and the tests.\n\n" + dictate.SPOKEN,
+        )
 
 
 if __name__ == "__main__":

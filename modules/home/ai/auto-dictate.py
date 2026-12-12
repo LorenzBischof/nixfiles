@@ -35,12 +35,14 @@ a notification saying why. The first live probe match with the voice profile
 shows a silent notification while the segment is still open.
 
 A segment that follows a typed one within CONTINUE, into the same window with
-no key pressed in between (--keypresses), continues its utterance: the audio
-not yet final is transcribed again and the screen corrected, backspacing only
-from where the two differ. Words two passes agree on up to a sentence end are
-final and their audio is dropped. Cleanup (voxtype-text with voxtype's config:
-fillers, replacements, "scratch that") runs on the whole utterance after it is
-judged. A closing "send it" presses Enter at once; while the bar's
+no key pressed in between (--keypresses), continues its utterance: its text
+is typed after what is on screen, which is never rewritten, and in a
+coordinator thread joins the message. One whose speech began before the
+commit was due is transcribed and judged together with its turn so far, so
+a short "…, too" passes as part of the sentence; only its own words are
+typed. Each segment goes through Parakeet once. Cleanup (voxtype-text with
+voxtype's config: fillers, replacements, "scratch that") runs on each
+segment's text. A closing "send it" presses Enter at once; while the bar's
 "autoSubmit" is on, the commit presses it.
 
 Parakeet runs in voxtype's GGUF worker, loaded once: `voxtype transcribe`
@@ -118,8 +120,8 @@ UNFINISHED = frames(1.5)
 # A commit (Enter, a voice message) waits this much silence after its segment
 # ended, which is 2.2 s after a finished turn and 3.5 s after an unfinished
 # one. Committing at once cut turns short that went on right after, as LiveKit's
-# 0.5 s minimum avoids; speech within it puts the commit off and continues the
-# utterance instead, and the pass over both corrects the screen. 1.2 s after a
+# 0.5 s minimum avoids; speech within it puts the commit off and is judged
+# with the turn it continues. 1.2 s after a
 # finished turn left too little room to pause between sentences; an
 # unfinished one committed after 0.5 s cut "Could we -" and "Like" off, and
 # 1.5 s still felt rushed.
@@ -140,9 +142,9 @@ RESTART = frames(5)
 
 CONTINUE = frames(3)  # a gap up to this after a typed segment continues it...
 CONTINUE_WATCHED = frames(10)  # ...or this, when keypresses tell typing apart
-MAX_UTTERANCE = frames(30)  # this much audio not yet final starts a new one
-SAME_TIME = 240  # ms two passes may place the same word apart, 3 encoder frames
-SENTENCE_END = (".", "?", "!")
+# What a segment is judged with, at most: segments before it in its turn
+# that come to more are left out.
+MAX_CONTEXT = frames(30)
 
 IDLE_POLL = 0.5  # seconds between reads while idle...
 ACTIVE_POLL = 0.05  # ...while a segment is open
@@ -1917,19 +1919,6 @@ class Voice:
         self.speaker.say(text[start:end], reply=(sent, item["itemId"]))
 
 
-def agreed_sentences(before, now):
-    """How many of `now`'s words are final: the run that `before` has too,
-    same words at much the same time, cut back to its last sentence end."""
-    same = 0
-    for a, b in zip(before, now):
-        if a["text"] != b["text"] or abs(a["t0"] - b["t0"]) > SAME_TIME:
-            break
-        same += 1
-    while same and not now[same - 1]["text"].endswith(SENTENCE_END):
-        same -= 1
-    return same
-
-
 def focused_window(nodes):
     """The focused sway node, or None."""
     return next((n for n in nodes if n.get("focused")), None)
@@ -1937,25 +1926,26 @@ def focused_window(nodes):
 
 class Utterance:
     """What was said since the last commit, or typed since the last long
-    pause, and is not final yet; the audio it came from, and the words of
-    the last pass over that audio.
+    pause, and the audio of its last turn, which a segment joining it is
+    judged with (see joins()).
 
-    Dictated, each segment is typed as soon as it is transcribed; talked to
-    a coordinator thread, it waits for commit()."""
+    Dictated, each segment is typed as soon as it is transcribed, after what
+    is on screen; talked to a coordinator thread, it waits for commit().
+    Text once typed stays as it is: a pause may leave "I want to. Change
+    it." where one sentence was said, which agents don't mind."""
 
     told_keypresses = False  # whether auto-submit said it can't work
 
     def __init__(self):
         self.audio = np.zeros(0, dtype=np.int16)
-        self.typed, self.words, self.end, self.window = "", [], None, None
-        self.shown = ""  # self.typed as cleaned, which is what is on screen
+        self.end = self.window = None
+        self.shown = ""  # what was typed, or the message, cleaned
         self.keys = None  # the keypress token after typing
         self.start = None  # where its first segment's speech started
         self.title = None  # the coordinator thread talked to, if not dictated
         self.talking = False
         self.note = ""  # what was heard of a reply the speech interrupted
         self.pending = False  # whether a commit has something to do
-        self.finalized = False  # whether drop_final left text on screen
         self.closed = False  # whether a segment ended it: none continues it
         self.committed = False  # whether a commit came since its last segment
 
@@ -2004,26 +1994,15 @@ class Utterance:
             or self.committed  # the commit was due before this one's
             or self.end is None
             or self.closed
-            or len(self.audio) >= MAX_UTTERANCE * FRAME
         ):
             return False
         window, _ = self.place([] if args.file else sway_nodes())
         return self.follows(start, window, joined=True)
 
-    def add(
-        self,
-        audio,
-        text,
-        words,
-        start,
-        end,
-        transcribe,
-        overheard=None,
-        revised=None,
-    ):
-        """Type or keep the segment's text. `revised` is the text and words
-        of a pass over this utterance's audio and the segment's, made when
-        the segment joins it (see joins())."""
+    def add(self, audio, text, start, end, overheard=None, joined=False):
+        """Type or keep the segment's text. `joined`: it was judged with
+        this utterance's audio (see joins()), and its text is only its own
+        words."""
         nodes = [] if args.file else sway_nodes()
         if focused := focused_window(nodes):
             # Where the text went, for the log; not the title, which can
@@ -2035,7 +2014,7 @@ class Utterance:
         window, title = self.place(nodes)
         talking = isinstance(window, tuple)
         # Commands said alone, which a segment joining this utterance is not.
-        if talking and revised is None:
+        if talking and not joined:
             # These act at once, and on nothing said before.
             if CLEAR.match(text):
                 self.commit()
@@ -2046,7 +2025,7 @@ class Utterance:
                 return
         elif (
             not talking
-            and revised is None
+            and not joined
             and any(c.match(text) for c in PLAYBACK)
             and len(WORD.findall(text)) == 1
         ):
@@ -2054,15 +2033,13 @@ class Utterance:
             # often misheard to type.
             log("  playback command outside a coordinator thread, dropped")
             return
-        follows = self.follows(start, window, joined=revised is not None)
-        if revised is not None and not follows:
+        follows = self.follows(start, window, joined)
+        if joined and not follows:
             # Judged only as part of it, it means nothing elsewhere.
             log("  moved on while it was judged: dropped")
             return
         if SEND.match(text):
-            # A "send it" of its own: commit what is open at once, left as it
-            # is, rather than a pass over the utterance with "send it" on the
-            # end. Dictated, Enter goes to what is focused even with nothing
+            # A "send it" of its own: commit what is open at once. Dictated, Enter goes to what is focused even with nothing
             # open; talked, it alone sends nothing.
             if talking or self.talking:
                 self.commit()  # what was said goes, wherever it went
@@ -2075,50 +2052,40 @@ class Utterance:
             press_enter()
             self.__init__()
             return
-        if follows and len(self.audio) >= MAX_UTTERANCE * FRAME:
-            # Logged to see whether it happens: only when the cap alone ends it.
-            log(
-                f"  max utterance: {len(self.audio) / RATE:.1f}s not final, "
-                f"starting anew after {self.typed.rstrip()!r}"
-            )
-            follows = False
         if follows:
-            buffer = np.concatenate([self.audio, audio])
-            # An empty pass is one that failed: the segment is appended.
-            whole, now = revised if revised is not None else transcribe(buffer)
-            if not whole:  # the worker failed: append the segment as it is
-                whole, now = f"{self.typed.rstrip()} {text}", []
-            log(f"  revised: {self.typed.rstrip()!r} -> {whole!r}")
-            final = agreed_sentences(self.words, now)
+            # The turn's audio, for a segment joining it next: a turn after
+            # a commit starts its own, and past MAX_CONTEXT this segment's
+            # alone is kept.
+            buffer = audio if self.committed else np.concatenate([self.audio, audio])
+            if len(buffer) > MAX_CONTEXT * FRAME:
+                buffer = audio
         else:
-            # A message open goes first, as it was. Dictated text is on
-            # screen already: Enter now would split it from what follows
-            # (the cap above), or go where the text did not (a new window).
+            # A message open goes first, as it was. Dictated text stays on
+            # screen; Enter now would go where it did not (a new window).
             if self.talking:
                 self.commit()
             self.__init__()
             self.start, self.title, self.talking = start, title, talking
-            buffer, whole, now, final = audio, text, words, 0
-        cleaned, send = send_it(clean(whole))
-        if cleaned != whole or send:
+            buffer = audio
+        cleaned, send = send_it(clean(text))
+        if cleaned != text or send:
             log(f"  cleaned: {cleaned!r}" + (", send" if send else ""))
         if talking:
             if cleaned and overheard and not self.note:
                 self.note = f'[interrupted while hearing: "{overheard}"]'
-            shown = cleaned
+            shown = f"{self.shown} {cleaned}".strip()
         else:
             # The space a following segment needs, unless the prompt is sent.
-            shown = cleaned + " " if cleaned and not send else cleaned
+            shown = self.shown + cleaned
+            shown = shown.rstrip() if send else shown + (" " if cleaned else "")
             if not type_text(self.shown, shown):
-                # What is on screen is unknown: nothing to revise or submit.
+                # What is on screen is unknown: nothing to submit.
                 self.__init__()
                 return
-        self.audio, self.typed, self.words = buffer, whole + " ", now
-        self.shown = shown
+        self.audio, self.shown = buffer, shown
         self.end, self.window = end, window
         self.committed = False
-        # Text made final stays on screen, and still wants its Enter.
-        self.pending = bool(cleaned) or self.finalized
+        self.pending = self.pending or bool(cleaned)
         if args.keypresses and not talking:
             self.keys = keypresses()
         if send:
@@ -2127,10 +2094,6 @@ class Utterance:
             else:
                 press_enter()
             self.__init__()
-            return
-        # Talked, the message is whole: its words are not split from it.
-        if final and not talking:
-            self.drop_final(final)
 
     def commit(self):
         """Send what is open: the message to the thread, or Enter on what
@@ -2189,32 +2152,6 @@ class Utterance:
             press_enter()
         self.__init__()
 
-    def drop_final(self, n):
-        """Leave the first n words as typed for good, and their audio out of
-        later passes. The cut falls in the pause after the last of them."""
-        done, rest = self.words[:n], self.words[n:]
-        prefix = " ".join(w["text"] for w in done)
-        if not self.typed.startswith(prefix):
-            # Logged to see whether it happens: nothing turns final then, and
-            # every pass is longer until MAX_UTTERANCE.
-            log(f"  words don't spell the text: {prefix!r} vs {self.typed!r}")
-            return
-        # Cleanup may reach across the cut, as a restart that repeats the
-        # sentence before it does; then the screen isn't the final text
-        # followed by the rest, and nothing turns final yet.
-        shown = clean(prefix)
-        if not self.shown.startswith(shown):
-            log(f"  cleanup spans the cut: {shown!r} vs {self.shown!r}")
-            return
-        t1 = done[-1]["t1"]
-        cut = (t1 + rest[0]["t0"]) // 2 if rest else t1 + 300  # ms
-        self.audio = self.audio[cut * RATE // 1000 :]
-        self.typed = self.typed[len(prefix) :].lstrip()
-        self.shown = self.shown[len(shown) :].lstrip()
-        self.words = [{**w, "t0": w["t0"] - cut, "t1": w["t1"] - cut} for w in rest]
-        self.finalized = True
-        log(f"  final: {prefix!r}, {len(self.audio) / RATE:.1f}s left")
-
 
 def unknown_words(text, vocabulary):
     """Words of the text not in the list; an acronym like "PR" counts as known."""
@@ -2263,27 +2200,35 @@ def judge(
     unfinished=False,
     on_voice=None,
     live=False,
+    alone=None,
 ):
-    """The segment's text and words, whether it is a lone word to hold, and,
-    for a segment that continues an utterance, the text and words of the
-    pass over both. The text is None if it is something other than English,
+    """The segment's text and words, and whether it is a lone word to hold.
+    The text is None if it is something other than English,
     "" if it is nothing to go by (noise, a lone word). `ended` says what
     ended the segment, for the log.
 
     `before` is the audio of the utterance the segment joins (see
-    Utterance.joins()). The text is judged with it, as one, as it was while a pause that short did not
-    end a segment; who spoke is judged on the segment alone.
+    Utterance.joins()). Parakeet hears both, and the text is judged with it,
+    as one, as it was while a pause that short did not end a segment; the
+    text returned is the segment's own words, and who spoke is judged on
+    the segment alone.
 
     `unfinished`: Smart Turn said the speaker isn't done. Text too short,
     unsure or not English yet is then held like a lone word, and judged with
     what follows, as one segment held through the pause was.
 
     `live`: the live voice check matched the segment, so it is most likely
-    the user's and Parakeet starts at once, as before the voice gate."""
+    the user's and Parakeet starts at once, as before the voice gate.
+
+    `alone`: whether it may be a command, said alone; by default, when there
+    is no `before`. A segment that joins a turn is none, even when the pass
+    over both fails and it is judged by itself."""
+    if alone is None:
+        alone = before is None
     seconds = len(audio) / RATE
     if not args.file and (app := other_recorder()):
         log(f"{seconds:.1f}s: dropped, {app} is recording")
-        return None, [], False, None
+        return None, [], False
     started = time.monotonic()
     # Another voice is skipped whatever it says, so it is told before
     # Parakeet: it would keep the worker, and the user's next segment
@@ -2302,7 +2247,7 @@ def judge(
                 f" not transcribed, skipped, {why}"
             )
             report("skipped", why, "", f"voice {similar:.2f}")
-            return None, [], False, None
+            return None, [], False
     # Who spoke is told while Parakeet transcribes, in its own process.
     # Its reply is read even if that fails, or the next segment would get it.
     transcribe.send(audio if before is None else np.concatenate([before, audio]))
@@ -2314,11 +2259,9 @@ def judge(
         whole, all_words = transcribe.receive()
     if before is not None and not all_words:
         # Failed, or too long for one pass, which leaves out the words'
-        # timing: the segment alone, then. After a failure, add() appends
-        # its text rather than ask again for the pass that failed.
+        # timing: the segment alone, then.
         log("  no word timing for the joined pass: judged alone")
-        failed = not whole
-        text, words, hold, _ = judge(
+        return judge(
             audio,
             ended,
             transcribe,
@@ -2328,9 +2271,8 @@ def judge(
             report,
             unfinished=unfinished,
             live=True,  # the voice gate passed already, if it ran
+            alone=False,
         )
-        appended = failed and text and not is_command(text)
-        return text, words, hold, ("", []) if appended else None
     # The segment's own words, on its own clock: those mostly after the
     # audio before, as a word can start a frame or two early.
     cut = 0 if before is None else len(before) * 1000 // RATE
@@ -2340,7 +2282,6 @@ def judge(
         if w["t0"] + w["t1"] >= 2 * cut
     ]
     text = whole if before is None else " ".join(w["text"] for w in words)
-    revised = None if before is None else (whole, all_words)
     p = [w["p"] for w in all_words if "p" in w]
     # Every word's confidence, whatever the verdict, so any rule can be tried
     # on the log; with what it continues, those words' too.
@@ -2350,7 +2291,7 @@ def judge(
     joined = "" if before is None else f" with {len(all_words) - len(words)} before"
     head = f"{seconds:.1f}s {ended} -> {time.monotonic() - started:.2f}s p min{joined} [{' '.join(f'{x:.2f}' for x in p)}]"
     if not text:  # noise, or a cough after what it joins
-        return "", words, False, None
+        return "", words, False
     found = WORD.findall(whole)  # so "820, 20." has none
     count = len(found)
     ranked = sorted(p) or [1.0]
@@ -2381,7 +2322,7 @@ def judge(
             # finished text would be, and what follows is judged on its own.
             if lang := foreign(whole, identifier, vocabulary):
                 return verdict("skipped", f"{why}, clearly not English, {lang}", result)
-            return verdict("held", f"unfinished, {why}", ("", words, True, None))
+            return verdict("held", f"unfinished, {why}", ("", words, True))
         return verdict("skipped", why, result)
 
     other = []
@@ -2390,23 +2331,23 @@ def judge(
     if c50 < MIN_C50:
         other.append(f"echo C50 {c50:.0f}")
     if other:  # another voice: ends the utterance, as a drop does
-        return verdict("skipped", ", ".join(other), (None, words, False, None))
+        return verdict("skipped", ", ".join(other), (None, words, False))
     # Commands are what the segment says alone; after what it joins, only
     # "send it" is one, as "make it faster" is not.
-    if SEND.match(text) or (before is None and is_command(text)):
-        return verdict("typed", "command", (text, words, False, None))
+    if SEND.match(text) or (alone and is_command(text)):
+        return verdict("typed", "command", (text, words, False))
     if unsure:
-        return skip("confidence " + ", ".join(unsure), ("", words, False, None))
+        return skip("confidence " + ", ".join(unsure), ("", words, False))
     if count == 1 and found[0].lower() in LONE_WORDS:
-        return verdict("typed", "lone word listed", (text, words, False, revised))
+        return verdict("typed", "lone word listed", (text, words, False))
     if count == 1:
-        return verdict("held", "one word", ("", words, True, None))
+        return verdict("held", "one word", ("", words, True))
     if count < MIN_WORDS:
-        return skip("too short", ("", words, False, None))
+        return skip("too short", ("", words, False))
     english, why = is_english(whole, identifier, vocabulary)
     if not english:
-        return skip(f"not English, {why}", (None, words, False, None))
-    return verdict("typed", why, (text, words, False, revised))
+        return skip(f"not English, {why}", (None, words, False))
+    return verdict("typed", why, (text, words, False))
 
 
 def is_command(text):
@@ -2558,7 +2499,7 @@ def worker(probe):
         try:
             try:
                 joins = utterance.joins(start, segment.joined)
-                text, words, hold, revised = judge(
+                text, words, hold = judge(
                     audio,
                     ended,
                     transcribe,
@@ -2598,14 +2539,7 @@ def worker(probe):
                 utterance.closed = True
             elif text:
                 utterance.add(
-                    audio,
-                    text,
-                    words,
-                    start,
-                    end,
-                    transcribe,
-                    barged[2] if barged else None,
-                    revised,
+                    audio, text, start, end, barged[2] if barged else None, joins
                 )
         except Exception as e:  # keep listening; the next segment retries
             log(f"segment failed: {e}")
