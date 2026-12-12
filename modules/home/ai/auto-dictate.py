@@ -87,6 +87,7 @@ import subprocess
 import sys
 import threading
 import time
+import typing
 import urllib.error
 import urllib.request
 import uuid
@@ -372,7 +373,7 @@ settings = Settings(args.settings)
 state = None
 recording = speaking = False
 # The frame on the segment clock the next commit is due at, if one waits:
-# set by the capture loop, which queues ("commit",) then.
+# set by the capture loop, which queues COMMIT then.
 commit_at = None
 # Commits queued and not done yet; with commit_at, what replies wait on.
 commits_queued = 0
@@ -2428,10 +2429,23 @@ def held(words, pauses):
     return ", ".join(out)
 
 
-# The capture loop's events, in the order heard: ("segment", audio, start,
-# end, joined, unfinished, ended, pauses, probe_generation, barged, live) and
-# ("commit",). `joined`: its speech began before the last one's commit;
-# `live`: the live voice check matched it to the profile while it was open.
+class Segment(typing.NamedTuple):
+    """Speech the capture loop cut out, for the worker to judge."""
+
+    audio: np.ndarray
+    start: int  # where its speech started, on the segment clock (frames)
+    end: int  # where it ended
+    joined: bool  # its speech began before the last one's commit
+    unfinished: bool  # Smart Turn said the speaker isn't done
+    ended: str  # what ended it, for the log
+    pauses: list  # the pauses Smart Turn held, see held()
+    probe: int | None  # the live voice check's generation
+    barged: tuple | None  # the reading it held, see Speaker.hold()
+    live: bool  # the live voice check matched it to the profile
+
+
+# The capture loop's events, in the order heard: a Segment, or COMMIT.
+COMMIT = object()
 segments = queue.Queue()
 
 
@@ -2453,18 +2467,18 @@ def worker(probe):
     transcribe.wait()  # a worker that can't load fails the unit now
     utterance = Utterance()
     last_end = None
-    # A lone word's, or unfinished text's, (audio, start, end, joined,
-    # unfinished, keypress token, live), held back.
-    lone = None
+    # A lone word's, or unfinished text's, Segment, held back, and the
+    # keypress token when it was.
+    lone = lone_keys = None
     while True:
-        kind, *event = segments.get()
-        if kind == "commit":
-            if lone is not None and lone[4]:
+        segment = segments.get()
+        if segment is COMMIT:
+            if lone is not None and lone.unfinished:
                 # Nothing followed to judge it with.
                 log("  held unfinished text dropped at the commit")
                 lone = None
             elif lone is not None:  # what follows comes after the commit
-                lone = (*lone[:3], False, *lone[4:])
+                lone = lone._replace(joined=False)
             try:
                 utterance.commit()
             except Exception as e:
@@ -2477,65 +2491,52 @@ def worker(probe):
                 commits_queued -= 1
             segments.task_done()
             continue
-        (
-            audio,
-            start,
-            end,
-            joined,
-            unfinished,
-            ended,
-            pauses,
-            probe_generation,
-            barged,
-            live,
-        ) = event
+        ended = segment.ended
         # The gap tells a turn cut too early, and spoken on at once, from a new one.
         if last_end is not None:
-            ended += f", after {(start - last_end) * FRAME / RATE:.1f}s"
-        last_end = end
+            ended += f", after {(segment.start - last_end) * FRAME / RATE:.1f}s"
+        last_end = segment.end
+        barged = segment.barged
         onset = None  # the segment's own audio, if a lone word goes in front
         # A lone word held back goes in front, to be judged with what follows.
         if lone is not None:
-            (
-                lone_audio,
-                lone_start,
-                lone_end,
-                lone_joined,
-                lone_unfinished,
-                lone_keys,
-                lone_live,
-            ) = lone
-            lone = None
             # Unfinished text, only before its commit (it is dropped then):
             # after it, its words would weigh on what follows.
-            if (joined if lone_unfinished else start - lone_end <= CONTINUE) and (
-                not args.keypresses or keypresses() == lone_keys
-            ):
-                shift = len(lone_audio) * 1000 // RATE
-                pauses = [(at + shift, s, p) for at, s, p in pauses]
-                onset = audio
-                audio, start = np.concatenate([lone_audio, audio]), lone_start
-                joined = lone_joined
-                unfinished = unfinished or lone_unfinished
-                live = lone_live or live
+            if (
+                segment.joined
+                if lone.unfinished
+                else segment.start - lone.end <= CONTINUE
+            ) and (not args.keypresses or keypresses() == lone_keys):
+                shift = len(lone.audio) * 1000 // RATE
+                onset = segment.audio
+                segment = segment._replace(
+                    audio=np.concatenate([lone.audio, segment.audio]),
+                    start=lone.start,
+                    joined=lone.joined,
+                    unfinished=segment.unfinished or lone.unfinished,
+                    pauses=[(at + shift, s, p) for at, s, p in segment.pauses],
+                    live=lone.live or segment.live,
+                )
                 ended += ", with the held text"
+            lone = None
+        audio, start, end = segment.audio, segment.start, segment.end
         # Without a verdict, the segment was dropped for another recorder,
         # had no text, or failed.
         note = {"seconds": round(len(audio) / RATE, 2), "ended": ended, "verdict": None}
 
         def confirm(similar, c50):
             nonlocal barged
-            if probe_generation is not None and barged is None:
+            if segment.probe is not None and barged is None:
                 if onset is not None:
                     # The joined audio's score says nothing of this onset.
-                    if not probe.can_hold(probe_generation):
+                    if not probe.can_hold(segment.probe):
                         return
                     try:
                         similar, c50 = listener(onset)
                     except Exception as e:  # the transcription still counts
                         log(f"  voice check of the onset failed: {e}")
                         return
-                barged = probe.confirm(probe_generation, similar, c50)
+                barged = probe.confirm(segment.probe, similar, c50)
 
         def report(verdict, why, text, scores):
             note.update(verdict=verdict, reason=why, text=text, scores=scores)
@@ -2556,7 +2557,7 @@ def worker(probe):
         judged = False
         try:
             try:
-                before = utterance.audio if utterance.joins(start, joined) else None
+                joins = utterance.joins(start, segment.joined)
                 text, words, hold, revised = judge(
                     audio,
                     ended,
@@ -2565,16 +2566,16 @@ def worker(probe):
                     identifier,
                     vocabulary,
                     report,
-                    before,
-                    unfinished,
-                    live=live,
+                    utterance.audio if joins else None,
+                    segment.unfinished,
+                    live=segment.live,
                     on_voice=confirm,
                 )
             finally:
                 keep_segment(audio, note)
             judged = True
-            if pauses:
-                log(f"  held: {held(words, pauses)}")
+            if segment.pauses:
+                log(f"  held: {held(words, segment.pauses)}")
             if barged and voice:
                 said = " ".join(w["text"] for w in words)
                 # Not the user speaking to it: read on. "Slower" and the
@@ -2586,16 +2587,11 @@ def worker(probe):
                 elif hold or not text:  # a lone word, or unsure text, is not sent
                     voice.speaker.resume(barged)
             if hold:
-                lone = (
-                    audio,
-                    start,
-                    end,
-                    joined,
-                    # A lone word waits as long as ever (CONTINUE).
-                    unfinished and len(words) > 1,
-                    keypresses() if args.keypresses else None,
-                    live,
+                # A lone word waits as long as ever (CONTINUE).
+                lone = segment._replace(
+                    unfinished=segment.unfinished and len(words) > 1
                 )
+                lone_keys = keypresses() if args.keypresses else None
             elif text is None:
                 # Ends the utterance: what follows starts anew, and what is
                 # open still goes at the commit.
@@ -2749,7 +2745,7 @@ class Segmenter:
                 with commits_lock:
                     commits_queued += 1
                 commit_at = None
-                segments.put(("commit",))
+                segments.put(COMMIT)
             self.listen(frame)
             return
         self.current.append(frame)
@@ -2800,8 +2796,7 @@ class Segmenter:
             commit_at = self.count + COMMIT_SILENCE
         if self.speech >= self.min_speech():
             segments.put(
-                (
-                    "segment",
+                Segment(
                     np.concatenate(self.current),
                     self.count - len(self.current),
                     end,
