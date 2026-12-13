@@ -15,8 +15,11 @@ Column {
     required property string activeState
     required property bool running
     required property var settings
+    // The phone-link unit's state, see AutoDictate.qml.
+    required property string phoneLinkState
 
     signal toggleDictation
+    signal togglePhoneLink
 
     spacing: Config.menuSpacing
 
@@ -161,5 +164,18 @@ Column {
         detail: root.settings.soundCues ? "on" : "off"
 
         onClicked: root.settings.soundCues = !root.settings.soundCues
+    }
+
+    // On, the phone may call the laptop: see phone-link.nix.
+    MenuRow {
+        width: parent.width
+        visible: Config.phoneLink
+
+        icon: root.phoneLinkState === "active" ? "󰏶" : "󰷯"
+        text: "Phone link"
+        checked: root.phoneLinkState === "active"
+        detail: root.phoneLinkState === "active" ? "on" : root.phoneLinkState === "activating" ? "starting" : "off"
+
+        onClicked: root.togglePhoneLink()
     }
 }

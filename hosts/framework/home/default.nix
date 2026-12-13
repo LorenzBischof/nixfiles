@@ -60,6 +60,12 @@ in
   my.profiles.ai.enable = true;
   my.programs.autoDictate.enable = true;
   my.programs.autoDictate.voice.enable = true;
+  # The bar's "Phone link": the phone calls sip:framework@100.70.164.5 from a
+  # SIP app. The firewall lets only the phone in (hosts/framework/nixos).
+  my.programs.autoDictate.voice.phoneLink = {
+    enable = true;
+    address = "100.70.164.5"; # the tailnet address, as syncthing's
+  };
   # Reset the built-in mic's gain whenever auto-dictate starts, since other
   # apps change it. 18104 (28%, -33.5 dB) is what puts the ALC285 at Capture
   # 58/63 with Internal Mic Boost 0. That was the best of four settings
