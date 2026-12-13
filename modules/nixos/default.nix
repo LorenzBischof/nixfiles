@@ -10,6 +10,7 @@
     ./alloy-validate.nix
     ./autoupgrade.nix
     ./common.nix
+    ./coordinator
     ./llm-agents.nix
     ./services.nix
     ./t3code.nix

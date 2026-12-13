@@ -367,6 +367,8 @@ in
     };
   };
 
+  my.programs.coordinator.enable = true;
+
   # The tokens stay out of programs.git.config, which lbischof reads too. The agent
   # instructions describe the GitHub setup above, so they are generated next
   # to it: Claude Code reads ~/CLAUDE.md as a parent of every working

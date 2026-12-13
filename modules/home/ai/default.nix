@@ -116,7 +116,7 @@ let
   } (builtins.readFile ./t3-voice-login.py);
 
   voiceCfg = config.my.programs.autoDictate.voice;
-  coordinatorCfg = config.my.programs.coordinator;
+  coordinatorCfg = osConfig.my.programs.coordinator;
 
   # voxtype's text.replacements, for dictation-replacements to suggest only
   # what they don't fix yet.
@@ -223,22 +223,6 @@ in
       sent to it and the replies are read aloud. Needs
       my.programs.coordinator; run t3-voice-login once
     '';
-  };
-  options.my.programs.coordinator = {
-    enable = lib.mkEnableOption ''
-      a T3 project whose threads coordinate task threads in other projects,
-      talked to by typing or through auto-dictate's voice mode
-    '';
-    project = lib.mkOption {
-      type = lib.types.str;
-      default = "coordinator";
-      description = ''
-        The coordinator project's title in T3, which voice mode finds its
-        threads by. Its folder, ~/.local/share/<project>, gets the
-        coordinator's instructions. Add the folder to T3 as a project of that
-        title.
-      '';
-    };
   };
   config = lib.mkIf cfg.enable {
     home.packages = [
@@ -428,27 +412,6 @@ in
         message = "my.programs.autoDictate.voice talks to coordinator threads: enable my.programs.coordinator";
       }
     ];
-
-    xdg.dataFile = lib.optionalAttrs coordinatorCfg.enable {
-      # The coordinator project's folder: every thread in it, Claude or
-      # Codex, hands work to other threads, answering a spoken message (voice
-      # mode ends each with "[spoken]") in short spoken sentences and a typed
-      # one normally. CLAUDE.md is the same file as AGENTS.md rather than an
-      # @AGENTS.md import, which would resolve next to the link's target in
-      # /nix/store and load nothing.
-      #
-      # TODO: The instructions launch task threads with t3_thread_launch and
-      # wait on each in a delegate_task child in this project, because T3's
-      # delegate_task refuses a local child in another project (the
-      # coordinator project holds no code), and a launched thread never wakes
-      # its launcher: only delegate_task children do.
-      # https://github.com/pingdotgg/t3code/issues/30329, still open on T3
-      # Code 0.1.12 as of 2026-12. Drop the background wait and switch the
-      # instructions to delegate_task with target.projectId once T3 ships
-      # https://github.com/pingdotgg/t3code/pull/28859.
-      "${coordinatorCfg.project}/AGENTS.md".source = ./coordinator.md;
-      "${coordinatorCfg.project}/CLAUDE.md".source = ./coordinator.md;
-    };
 
     home.file = {
       # Global Claude Code context file
