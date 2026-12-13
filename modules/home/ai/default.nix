@@ -435,8 +435,7 @@ in
       # mode ends each with "[spoken]") in short spoken sentences and a typed
       # one normally. CLAUDE.md is the same file as AGENTS.md rather than an
       # @AGENTS.md import, which would resolve next to the link's target in
-      # /nix/store and load nothing. A task thread launched into this folder
-      # gets the instructions too; their first lines tell it to ignore them.
+      # /nix/store and load nothing.
       #
       # TODO: The instructions launch task threads with t3_thread_launch and
       # wait on each in a delegate_task child in this project, because T3's
