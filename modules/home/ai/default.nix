@@ -148,6 +148,7 @@ let
         pkgs.pipewire
         fastWtype
         pkgs.sway # swaymsg, to tell whether focus moved between segments
+        pkgs.systemd # stop the local dictation request when unplugged
       ])
       "--add-flags"
       "${pkgs.python3Packages.silero-vad.src}/src/silero_vad/data/silero_vad.onnx"
@@ -180,6 +181,7 @@ in
 {
   imports = [
     inputs.voxtype.homeManagerModules.default
+    ./phone-link.nix
   ];
   options.my.profiles.ai = {
     enable = lib.mkEnableOption "ai";
@@ -368,6 +370,7 @@ in
         PartOf = [ "graphical-session.target" ];
         After = [ "graphical-session.target" ];
         Requisite = [ "graphical-session.target" ];
+        StopWhenUnneeded = lib.mkIf voiceCfg.phoneLink.enable true;
       };
       Service = {
         Type = "notify";
@@ -390,11 +393,34 @@ in
             # Where t3-voice-login saves it.
             "--t3-token=%S/auto-dictate/t3-token.json"
           ]
+          ++ lib.optionals voiceCfg.phoneLink.enable [
+            "--phone-link=%t/phone-link/on"
+            "--local-dictation=%t/auto-dictate-local"
+          ]
         );
         Restart = "on-failure";
         RestartSec = 5;
       };
     };
+
+    systemd.user.services.auto-dictate-local =
+      lib.mkIf (config.my.programs.autoDictate.enable && voiceCfg.phoneLink.enable)
+        {
+          Unit = {
+            Description = "Listen to the laptop microphone for dictation";
+            PartOf = [ "graphical-session.target" ];
+            After = [ "graphical-session.target" ];
+            Requisite = [ "graphical-session.target" ];
+            Before = [ "auto-dictate.service" ];
+            Wants = [ "auto-dictate.service" ];
+          };
+          Service = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            RuntimeDirectory = "auto-dictate-local";
+            ExecStart = lib.getExe' pkgs.coreutils "true";
+          };
+        };
 
     assertions = [
       {

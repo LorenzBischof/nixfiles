@@ -327,6 +327,34 @@ in
     allowedTCPPorts = [ 22000 ];
     allowedUDPPorts = [ 22000 ];
   };
+  # The phone link (my.programs.autoDictate.voice.phoneLink): only the
+  # user's phone (pixel-9a-1) may place a call, which reaches the
+  # coordinator and its agents; baresip answers whoever calls. nixos-fw
+  # can't say so: tailscaled's ts-input, ahead of it in INPUT, accepts all
+  # of tailscale0. Drop the other inbound traffic to local addresses in the
+  # raw table, which tailscaled leaves alone. Drop loopback traffic too,
+  # including from an agent's sandbox, since RTP listens on all addresses.
+  networking.firewall.extraCommands =
+    let
+      phone = "100.91.183.20";
+    in
+    ''
+      # extraStopCommands also runs during reload. Keep these rules installed
+      # as long as baresip can be running, including if a firewall reload fails.
+      # Under --noflush the chain declaration replaces only our chain.
+      {
+        echo '*raw'
+        echo ':phone-link - [0:0]'
+        iptables -w -t raw -C PREROUTING -m addrtype --dst-type LOCAL -j phone-link 2>/dev/null \
+          || echo '-A PREROUTING -m addrtype --dst-type LOCAL -j phone-link'
+        iptables -w -t raw -C OUTPUT -o lo -j phone-link 2>/dev/null \
+          || echo '-A OUTPUT -o lo -j phone-link'
+        echo '-A phone-link -i tailscale0 -s ${phone} -j RETURN'
+        echo '-A phone-link -p udp -m multiport --dports 5060,10000:10019 -j DROP'
+        echo COMMIT
+      } | iptables-restore -w --noflush
+      ${lib.getExe' pkgs.coreutils "touch"} /run/phone-link-firewall-ready
+    '';
 
   users.mutableUsers = false;
   users.users.lbischof = {

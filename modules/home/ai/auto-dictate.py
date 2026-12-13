@@ -58,6 +58,15 @@ the bar's "keepSegments" is on; files older than KEEP_DAYS are deleted.
 dictating into them: see Voice. With --file, --coordinator-thread names the
 thread and --dry-run logs what would be read aloud.
 
+While the --phone-link file exists, the call is heard rather than the microphone, and
+replies and cues go into it. Everything said goes to the latest coordinator
+thread, nothing is typed, and the bar's switches in PHONE_SWITCHES are
+overridden: the earbuds hear only the user, and the phone cancels the
+reply's echo, so neither the voice profile nor C50 is asked, and any speech
+cuts a reply off.
+When --local-dictation is set, the microphone opens only while that directory
+exists, independently of whether the call is enabled.
+
 The bar's switches (SWITCHES) are read from --settings each time one is used.
 It runs as a Type=notify user unit whose status, shown in the bar, is
 "listening", "recording" or "speaking". Unplugging the charger stops it.
@@ -68,6 +77,7 @@ Usage: auto-dictate VAD_ONNX TURN_ONNX SPEAKER_ONNX ECHO_ONNX GGUF_WORKER
                     [--profile DIR] [--coordinator-project NAME
                     --tts DIR --t3-token FILE] [--coordinator-thread ID]
                     [--settings FILE] [--language-probe FILE]
+                    [--phone-link FILE --local-dictation DIR]
 
 SPEAKER_ONNX is TitaNet-small as sherpa-onnx exports it, ECHO_ONNX Brouhaha
 exported by brouhaha-export.py. MODEL is a file name in voxtype's model
@@ -85,6 +95,7 @@ import math
 import os
 import queue
 import re
+import select
 import signal
 import socket
 import struct
@@ -310,6 +321,23 @@ DUCKED_FILE = PACE_FILE.with_name("ducked.json")
 BLUETOOTH_LEAD = 0.5
 
 NODE_NAME = "auto-dictate"
+# The phone link's virtual devices (phone-link.nix): the call's audio as a
+# source, and the sink whose audio goes into the call.
+PHONE_SOURCE = "phone-link-in.source"
+PHONE_SINK = "phone-link-out"
+
+
+def phone_target(node):
+    """pw-record's or pw-play's arguments for the node, on the phone."""
+    return ["--target", node] if phone else []
+
+
+def phone_props():
+    """The stream properties that go with phone_target(): a stream whose
+    node is missing fails rather than being linked to, or moved to, the
+    laptop's own device."""
+    return " node.dont-fallback = true node.dont-move = true" if phone else ""
+
 
 p = argparse.ArgumentParser()
 p.add_argument("vad")
@@ -336,6 +364,8 @@ p.add_argument("--settings", help="JSON file of the bar's switches")
 p.add_argument(
     "--language-probe", help="JSON linear probe on Parakeet's encoder output"
 )
+p.add_argument("--phone-link", help="file there while the phone's call is to be heard")
+p.add_argument("--local-dictation", help="directory there while the laptop mic is on")
 args = p.parse_args()
 if args.keypresses:
     CONTINUE = CONTINUE_WATCHED
@@ -360,6 +390,14 @@ SWITCHES = {
     "keepSegments": False,
     "segmentDescription": "",
 }
+# The switches as the phone link has them, whatever the bar says: nobody
+# watches the laptop's screen, and only the user is in the earbuds.
+PHONE_SWITCHES = {
+    "autoSend": True,
+    "readAloud": True,
+    "soundCues": True,
+    "voiceProfile": False,
+}
 
 
 class Settings:
@@ -375,6 +413,8 @@ class Settings:
     def __getitem__(self, key):
         """The setting's value; anything unreadable leaves its default."""
         default = SWITCHES[key]
+        if phone and key in PHONE_SWITCHES:
+            return PHONE_SWITCHES[key]
         if not self.path:
             return default
         with self.lock:
@@ -394,6 +434,9 @@ class Settings:
         return value if type(value) is type(default) else default
 
 
+# Whether the phone's call is heard rather than the microphone; set by the
+# capture loop, see phone_linked().
+phone = False
 settings = Settings(args.settings)
 state = None
 recording = speaking = False
@@ -557,7 +600,7 @@ class VoiceProbe:
                 return False
             listener = self.listener
             use_profile = self.profile_enabled()
-            if not use_profile and self.voiced < LIVE_ECHO_SPEECH:
+            if not use_profile and not phone and self.voiced < LIVE_ECHO_SPEECH:
                 self.next_check = LIVE_ECHO_SPEECH
                 return False
             gen = self.generation
@@ -569,8 +612,11 @@ class VoiceProbe:
             )
             frames_so_far = self.frames.copy()
         try:
-            matched, summary = listener.check(
-                np.concatenate(frames_so_far), use_profile
+            # On the phone, any speech is the user's: it matches unheard.
+            matched, summary = (
+                (True, "phone")
+                if phone
+                else listener.check(np.concatenate(frames_so_far), use_profile)
             )
         except Exception as e:
             log(f"  live voice check failed: {e}")
@@ -584,10 +630,10 @@ class VoiceProbe:
                 return True
             profile_match = matched and use_profile and self.profile_enabled()
             if matched and (not use_profile or profile_match):
-                if profile_match:
+                if profile_match or phone:
                     self.matched = gen
                     if self.playback is not None:
-                        self.barged = self.speaker.hold(self.playback)
+                        self.barged = self.speaker.hold(self.playback, phone)
                 self.finish_live()
                 log(f"  live voice: matched at {speech_s:.2f}s ({summary})")
             elif voiced_count >= LIVE_DECIDE_SPEECH:
@@ -1216,7 +1262,10 @@ CLAUSE = re.compile(r"(?<=[,;:])\s+")
 
 def lead_seconds():
     """The silence to play first: BLUETOOTH_LEAD if the default sink is a
-    Bluetooth one."""
+    Bluetooth one. Into the phone's call it never is: the call keeps the
+    phone's audio awake."""
+    if phone:
+        return 0
     try:
         out = subprocess.run(
             ["pw-metadata", "0", "default.audio.sink"],
@@ -1381,7 +1430,10 @@ class OthersDucking:
 
     def lower(self, reason, on, hold=OTHERS_HOLD):
         """Start or end a reason to keep them lowered, the end held `hold`
-        seconds; never blocks."""
+        seconds; never blocks. On the phone, the laptop's apps are left as
+        they are: nobody is there to hear them."""
+        if on and phone:
+            return
         if on:
             self.reasons.add(reason)
         elif reason in self.reasons:
@@ -1778,10 +1830,12 @@ class Speaker:
     def start_player(rate, pipe=1 << 20, name="auto-dictate-voice"):
         """pw-play for raw samples, by default with a pipe that holds 23 s of
         speech (1 MiB, as much as a user may set), so writing seldom waits
-        for playback; when it does, it waits outside the lock."""
+        for playback; when it does, it waits outside the lock. On the phone,
+        into the call and nowhere else."""
         player = subprocess.Popen(
             [
                 "pw-play",
+                *phone_target(PHONE_SINK),
                 "--raw",
                 "--rate",
                 str(rate),
@@ -1790,7 +1844,7 @@ class Speaker:
                 "--format",
                 "s16",
                 "--properties",
-                f"{{ node.name = {name} media.role = Communication }}",
+                f"{{ node.name = {name} media.role = Communication{phone_props()} }}",
                 "-",
             ],
             stdin=subprocess.PIPE,
@@ -1971,7 +2025,10 @@ class Voice:
         def pcm(samples):
             return (samples * 32767).astype("<i2").tobytes()
 
-        player = Speaker.start_player(rate, 4096, "auto-dictate-working")
+        with self.lock:
+            if self.sent != sent:
+                return
+            player = Speaker.start_player(rate, 4096, "auto-dictate-working")
         try:
             for i in range(0, len(shot), step):
                 piece = shot[i : i + step]
@@ -2016,6 +2073,33 @@ class Voice:
                 return title
         return None
 
+    def phone_thread(self):
+        """Resolve the latest top-level thread when a phone command is ready."""
+        try:
+            latest = max(
+                (t for t in self.threads() if not t.get("parentThreadId")),
+                key=lambda t: t["updatedAt"],
+                default=None,
+            )
+            if latest is None:
+                raise T3Error("no top-level coordinator thread")
+            return latest["threadId"], latest["title"]
+        except (T3Error, LookupError, TypeError, ValueError) as e:
+            self.complain(e)
+            self.speaker.cue(WARN_NOTES)
+            return None
+
+    def change_source(self):
+        """End playback and stop following replies to the previous source."""
+        with self.lock:
+            self.sent += 1  # invalidate a reply read in flight
+            self.thread = None
+            self.active = self.running = self.working = False
+            self.last = None
+            self.reply = ""
+            self.speaker.stop()
+        self.sent_event.set()
+
     def playback(self, text):
         """Act on a playback command; whether the text was one."""
         if STOP_READING.match(text):
@@ -2042,8 +2126,15 @@ class Voice:
     def clear(self, title):
         """Start the next message to this thread in a fresh session; what a
         reply was cut off at means nothing there, so it is dropped."""
+        if phone:
+            target = self.phone_thread()
+            if target is None:
+                return
+            key, title = target
+        else:
+            key = title
         self.speaker.stop()
-        self.fresh.add(title)
+        self.fresh.add(key)
         self.speaker.cue(CLEAR_NOTES)
         log(f"  voice: next message to {title!r} starts fresh")
         notify_segment(
@@ -2081,7 +2172,8 @@ class Voice:
                 },
             )["items"]
             message = {"threadId": thread, "message": text, "mode": "auto"}
-            if title in self.fresh:
+            key = thread if phone else title
+            if key in self.fresh:
                 message["freshContext"] = True
             elif (
                 self.last
@@ -2105,7 +2197,7 @@ class Voice:
                 log("  voice: the turn had ended, sent as a new one")
                 message["mode"] = "auto"
                 self.t3.call("t3_thread_send", message)
-            self.fresh.discard(title)
+            self.fresh.discard(key)
             self.last = (thread, end)
         except T3Error as e:
             self.speaker.cue(WARN_NOTES)
@@ -2134,6 +2226,14 @@ class Voice:
     def find(self, title):
         """The coordinator thread with this title, the one updated last if
         several have it."""
+        named = sorted(
+            (t for t in self.threads() if t["title"] == title),
+            key=lambda t: t["updatedAt"],
+        )
+        return named[-1]["threadId"] if named else None
+
+    def threads(self):
+        """The coordinator project's threads, excluding subagents on the phone."""
         projects = self.t3.call("t3_project_list", {"limit": 200})["projects"]
         ids = [
             p["id"]
@@ -2144,13 +2244,11 @@ class Voice:
             raise T3Error(f"no T3 project called {self.project}")
         threads = []
         for project in ids:
-            threads += self.t3.call(
-                "t3_thread_list", {"projectId": project, "limit": 50}
-            )["threads"]
-        named = sorted(
-            (t for t in threads if t["title"] == title), key=lambda t: t["updatedAt"]
-        )
-        return named[-1]["threadId"] if named else None
+            params = {"projectId": project, "limit": 50}
+            if phone:
+                params["includeSubagents"] = False
+            threads += self.t3.call("t3_thread_list", params)["threads"]
+        return threads
 
     def read(self):
         """Read each finished turn's reply in the followed thread aloud."""
@@ -2190,12 +2288,17 @@ class Voice:
                 info = result["thread"]
                 status = info["status"]
             except (T3Error, LookupError, TypeError, ValueError) as e:
-                self.active = False  # no hum for a thread it can't see
+                with self.lock:
+                    if self.thread == thread and self.sent == sent:
+                        self.active = False  # no hum for a thread it can't see
                 self.complain(e)
                 time.sleep(POLL_IDLE)
                 continue
-            self.running = status in ("preparing", "queued", "starting", "running")
-            self.working = working = self.running or status == "waiting"
+            running = status in ("preparing", "queued", "starting", "running")
+            working = running or status == "waiting"
+            with self.lock:
+                if self.thread == thread and self.sent == sent:
+                    self.running, self.working = running, working
             # A turn's reply is its last assistant message, known only once
             # the turn is over: until then each message may yet be followed
             # by a tool call, which makes it a progress note. A turn that
@@ -2258,7 +2361,7 @@ class Voice:
                 return
             self.reply = text
             self.spoken.add(item["itemId"])
-        self.speaker.say(text, reply=(sent, item["itemId"]))
+            self.speaker.say(text, reply=(sent, item["itemId"]))
 
 
 def focused_window(nodes):
@@ -2318,6 +2421,8 @@ class Utterance:
     def place(nodes):
         """Where a segment goes now: the focused window's id, or ("voice",
         title) for a coordinator thread talked to, and that title."""
+        if phone:
+            return ("voice", None), None  # resolve the thread at commit
         focused = focused_window(nodes)
         # Auto-send off in the bar: a coordinator thread is dictated into like
         # any other window, and only while it is focused.
@@ -2451,15 +2556,22 @@ class Utterance:
                 log("  voice: auto-send off, not sent")
                 self.__init__()
                 return
+            thread = args.coordinator_thread if args.file else None
+            if phone:
+                target = voice.phone_thread()
+                if target is None:
+                    self.__init__()
+                    return
+                thread, self.title = target
             message = self.shown.strip()
-            if self.note and self.title not in voice.fresh:
+            if self.note and (thread if phone else self.title) not in voice.fresh:
                 message += "\n\n" + self.note  # a fresh session has no use for it
             message += "\n\n" + SPOKEN
             log(f"  voice: send {message!r}")
             voice.send(
                 message,
                 self.title,
-                args.coordinator_thread if args.file else None,
+                thread,
                 self.start,
                 self.end,
             )
@@ -2568,7 +2680,8 @@ def judge(
     if alone is None:
         alone = before is None
     seconds = len(audio) / RATE
-    if not args.file and (app := other_recorder()):
+    # On the phone, baresip records the replies to send them: a recorder too.
+    if not args.file and not phone and (app := other_recorder()):
         log(f"{seconds:.1f}s: dropped, {app} is recording")
         return None, [], False
     started = time.monotonic()
@@ -2593,10 +2706,12 @@ def judge(
     # Who spoke is told while Parakeet transcribes, in its own process.
     # Its reply is read even if that fails, or the next segment would get it.
     transcribe.send(audio if before is None else np.concatenate([before, audio]))
+    c50 = None  # not asked on the phone
     try:
-        similar, c50 = listener(audio, similar)
-        if on_voice is not None:
-            on_voice(similar, c50)
+        if not phone:
+            similar, c50 = listener(audio, similar)
+            if on_voice is not None:
+                on_voice(similar, c50)
     finally:
         whole, all_words, language = transcribe.receive()
     if before is not None and not all_words:
@@ -2645,7 +2760,9 @@ def judge(
     if third < MIN_THIRD:
         unsure.append(f"weakest third {third:.2f}")
     scores = f"top {top:.2f} weakest third {third:.2f}, "
-    scores += ("" if similar is None else f"voice {similar:.2f} ") + f"C50 {c50:.0f}"
+    scores += ("" if similar is None else f"voice {similar:.2f} ") + (
+        "phone" if c50 is None else f"C50 {c50:.0f}"
+    )
     # The probe's score, for the log only: of all Parakeet heard, as "p" is,
     # and "none" where it gave none, never 0.
     if language is not None:
@@ -2675,7 +2792,7 @@ def judge(
     other = []
     if similar is not None and similar < MIN_VOICE and settings["voiceProfile"]:
         other.append(f"voice profile {similar:.2f}")
-    if c50 < MIN_C50:
+    if c50 is not None and c50 < MIN_C50:
         other.append(f"echo C50 {c50:.0f}")
     if other:  # another voice: ends the utterance, as a drop does
         return verdict("skipped", ", ".join(other), (None, words, False))
@@ -2732,8 +2849,9 @@ class Segment(typing.NamedTuple):
     live: bool  # the live voice check matched it to the profile
 
 
-# The capture loop's events, in the order heard: a Segment, or COMMIT.
+# The capture loop's events, in the order heard.
 COMMIT = object()
+SOURCE_CHANGED = object()
 segments = queue.Queue()
 
 
@@ -2760,8 +2878,10 @@ def worker(probe):
     lone = lone_keys = None
     while True:
         segment = segments.get()
-        if segment is COMMIT:
-            if lone is not None and lone.unfinished:
+        if segment is COMMIT or segment is SOURCE_CHANGED:
+            if segment is SOURCE_CHANGED:
+                lone = lone_keys = last_end = None
+            elif lone is not None and lone.unfinished:
                 # Nothing followed to judge it with.
                 log("  held unfinished text dropped at the commit")
                 lone = None
@@ -2772,8 +2892,11 @@ def worker(probe):
             except Exception as e:
                 log(f"commit failed: {e}")
                 utterance = Utterance()
-            # Left open, a dictation is continued only after CONTINUE's rules.
-            utterance.committed = True
+            if segment is SOURCE_CHANGED:
+                utterance = Utterance()
+            else:
+                # Left open, a dictation continues under CONTINUE's rules.
+                utterance.committed = True
             global commits_queued
             with commits_lock:
                 commits_queued -= 1
@@ -2840,7 +2963,8 @@ def worker(probe):
                 and not why.startswith(("voice profile", "echo"))
             ):
                 if (args.file and args.coordinator_thread) or (
-                    settings["autoSend"] and voice.target(sway_nodes()) is not None
+                    settings["autoSend"]
+                    and (phone or voice.target(sway_nodes()) is not None)
                 ):
                     voice.speaker.cue(WARN_NOTES)
 
@@ -3143,16 +3267,33 @@ class Unplugged(Exception):
     pass
 
 
+class Relinked(Exception):
+    """The phone link was switched on or off: hear the other source."""
+
+
+def capture_source():
+    """True for the phone, False for the mic, None when neither was requested."""
+    if voice and args.phone_link and os.path.exists(args.phone_link):
+        return True
+    if args.local_dictation and not os.path.isdir(args.local_dictation):
+        return None
+    return False
+
+
 def microphone_frames(segmenter):
-    """Frames from the microphone, until the charger is pulled.
+    """Frames from the microphone, or the phone's call while `phone`, until
+    the charger is pulled (not while on the phone) or the link changes.
 
     Wakes a few times a second and takes everything the pipe holds, rather
     than a blocking read that would wake on every PipeWire cycle. A 1 MiB pipe
-    holds 32 s of audio, so even a stalled loop drops nothing.
+    holds 32 s of audio, so even a stalled loop drops nothing. Nothing may
+    come at all, from the call's source with no call in it, so the pipe is
+    read only when it holds something.
     """
     rec = subprocess.Popen(
         [
             "pw-record",
+            *phone_target(PHONE_SOURCE),
             # Bare samples: without it stdout gets a container format,
             # which reads as loud noise when taken for s16.
             "--raw",
@@ -3163,7 +3304,7 @@ def microphone_frames(segmenter):
             "--format",
             "s16",
             "--properties",
-            f"{{ node.name = {NODE_NAME} }}",
+            f"{{ node.name = {NODE_NAME}{phone_props()} }}",
             "-",
         ],
         stdout=subprocess.PIPE,
@@ -3179,12 +3320,22 @@ def microphone_frames(segmenter):
             # battery, it keeps going. Once a second, not on every read.
             if time.monotonic() - checked >= 1:
                 mains, was, checked = on_mains(), mains, time.monotonic()
-                if was and not mains:
+                if capture_source() != phone:
+                    raise Relinked
+                if was and not mains and not phone:
                     raise Unplugged
             # Check often enough to duck when speech starts and to commit on time.
             idle = segmenter.idle and commit_at is None and not speaking
             time.sleep(IDLE_POLL if idle else ACTIVE_POLL)
+            if not select.select([fd], [], [], 0)[0]:
+                continue
             data = os.read(fd, 1 << 20)
+            if not data and phone:
+                # The link's source isn't there (yet): its unit is starting
+                # or stopping.
+                log("the call's source is missing: trying again")
+                time.sleep(1)
+                raise Relinked
             if not data:
                 raise RuntimeError("pw-record exited")
             pending += data
@@ -3225,8 +3376,43 @@ if __name__ == "__main__":
         if voice:
             voice.wait()
     else:
-        try:
-            for frame in microphone_frames(segmenter):
-                segmenter.feed(frame)
-        except Unplugged:
-            log("charger unplugged: stopping")
+        while True:
+            source = capture_source()
+            if source is None:
+                time.sleep(ACTIVE_POLL)
+                continue
+            phone = source
+            log("hearing the phone's call" if phone else "hearing the microphone")
+            try:
+                for frame in microphone_frames(segmenter):
+                    segmenter.feed(frame)
+            except Unplugged:
+                log("charger unplugged: stopping")
+                if args.local_dictation:
+                    subprocess.run(
+                        [
+                            "systemctl",
+                            "--user",
+                            "--no-block",
+                            "stop",
+                            "auto-dictate-local.service",
+                        ],
+                        check=True,
+                    )
+                break
+            except Relinked:
+                # What was being said, or read, went to the other side: it
+                # is dropped. What was said before goes, judged and sent as
+                # it would have been, before anything is heard the new way.
+                if not segmenter.idle and segmenter.probe is not None:
+                    segmenter.probe.stop()
+                segmenter.reset()
+                segmenter.recent.clear()
+                segmenter.floor = None
+                commit_at = None
+                with commits_lock:
+                    commits_queued += 1
+                segments.put(SOURCE_CHANGED)
+                segments.join()
+                if voice:
+                    voice.change_source()

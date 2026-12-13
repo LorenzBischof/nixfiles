@@ -408,6 +408,21 @@ class PlaybackTests(unittest.TestCase):
         self.run_worker(live, judge=judge)
         self.assertEqual(seen, [(True, True)])
 
+    def test_source_change_discards_held_audio(self):
+        first = self.segment(self.frame, 0)
+        second = self.segment(self.frame * 2, 1)
+        heard = []
+
+        def judge(audio, *args, **kwargs):
+            heard.append(audio)
+            return "", [{"text": "word"}], len(heard) == 1
+
+        dictate.commits_queued = 1
+        self.run_worker(first, dictate.SOURCE_CHANGED, second, judge=judge)
+        self.assertEqual(dictate.commits_queued, 0)
+        self.assertEqual(len(heard), 2)
+        np.testing.assert_array_equal(heard[1], second.audio)
+
     def test_coordinator_message_without_match_and_manual_stop(self):
         voice = dictate.Voice.__new__(dictate.Voice)
         voice.speaker = self.speaker
@@ -1308,6 +1323,73 @@ class ReplyReadingTests(unittest.TestCase):
         voice = self.read("interrupted")
         voice.speaker.say.assert_not_called()
         self.assertEqual(voice.after, 5)
+
+    def test_old_reply_cannot_start_playing_after_source_change(self):
+        voice = dictate.Voice.__new__(dictate.Voice)
+        voice.lock = threading.Lock()
+        voice.sent_event = Mock()
+        voice.speaker = Mock()
+        voice.thread, voice.sent = "thread", 1
+        voice.reply = "Already heard."
+        voice.change_source()
+        voice.speak("thread", 1, {"itemId": "last", "text": "Late reply."})
+        self.assertEqual(voice.reply, "")
+        self.assertIsNone(voice.thread)
+        voice.speaker.stop.assert_called_once()
+        voice.speaker.say.assert_not_called()
+
+
+class PhoneLinkTests(unittest.TestCase):
+    def test_microphone_requires_its_own_request(self):
+        with (
+            tempfile.TemporaryDirectory() as runtime,
+            patch.object(dictate, "voice", Mock()),
+        ):
+            marker, local = Path(runtime) / "phone", Path(runtime) / "local"
+            with (
+                patch.object(dictate.args, "phone_link", marker),
+                patch.object(dictate.args, "local_dictation", local),
+            ):
+                self.assertIsNone(dictate.capture_source())
+                marker.touch()
+                self.assertIs(dictate.capture_source(), True)
+                marker.unlink()
+                self.assertIsNone(dictate.capture_source())
+                local.mkdir()
+                self.assertIs(dictate.capture_source(), False)
+                marker.touch()
+                self.assertIs(dictate.capture_source(), True)
+                marker.unlink()
+                self.assertIs(dictate.capture_source(), False)
+
+    def test_phone_commit_resolves_the_current_top_level_thread_by_id(self):
+        voice = dictate.Voice.__new__(dictate.Voice)
+        voice.speaker = Mock()
+        voice.send = Mock()
+        voice.fresh = set()
+        voice.threads = Mock(
+            return_value=[
+                {"threadId": "old", "title": "Coordinator", "updatedAt": "1"},
+            ]
+        )
+        utterance = dictate.Utterance()
+        with (
+            patch.object(dictate, "phone", True),
+            patch.object(dictate, "voice", voice),
+            patch.object(dictate, "sway_nodes", return_value=[]),
+            patch.object(dictate, "clean", side_effect=lambda text: text),
+            patch.object(dictate, "log"),
+        ):
+            utterance.add(np.zeros(dictate.FRAME), "Check the logs.", 0, 1)
+            voice.threads.assert_not_called()
+            voice.threads.return_value += [
+                {"threadId": "new", "title": "Coordinator", "updatedAt": "2"},
+                {"threadId": "child", "parentThreadId": "new", "updatedAt": "3"},
+            ]
+            utterance.commit()
+        voice.send.assert_called_once_with(
+            "Check the logs.\n\n" + dictate.SPOKEN, "Coordinator", "new", 0, 1
+        )
 
 
 class WorkingHumTests(unittest.TestCase):

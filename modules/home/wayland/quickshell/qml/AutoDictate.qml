@@ -17,9 +17,15 @@ BarModule {
     id: root
 
     readonly property var unit: watch.current
+    // The phone-link unit (modules/home/ai/phone-link.nix), switched in the menu.
+    readonly property string phoneLinkState: phoneWatch.current?.active ?? "inactive"
+    readonly property bool phoneLinked: root.unitRunning(root.phoneLinkState)
+    readonly property string dictationUnit: Config.phoneLink ? "auto-dictate-local.service" : "auto-dictate.service"
+    readonly property string dictationState: Config.phoneLink ? (dictationWatch.current?.active ?? "inactive") : root.activeState
+    readonly property bool dictationRequested: root.unitRunning(root.dictationState)
 
     readonly property string activeState: root.unit?.active ?? "inactive"
-    readonly property bool running: root.activeState === "active" || root.activeState === "activating" || root.activeState === "reloading"
+    readonly property bool running: root.unitRunning(root.activeState)
     readonly property bool recording: root.activeState === "active" && root.unit?.status === "recording"
     readonly property bool speaking: root.activeState === "active" && root.unit?.status === "speaking"
 
@@ -71,6 +77,8 @@ BarModule {
         easing.type: Easing.OutSine
     }
     tooltipText: {
+        if (root.phoneLinkState === "active")
+            return "Phone link on";
         if (root.recording)
             return "Auto-dictation recording";
         if (root.speaking)
@@ -88,17 +96,27 @@ BarModule {
         id: menu
 
         AutoDictateMenu {
-            activeState: root.activeState
-            running: root.running
+            activeState: root.dictationRequested ? root.activeState : "inactive"
+            running: root.dictationRequested
             settings: switches
+            phoneLinkState: root.phoneLinkState
 
             onToggleDictation: root.toggleDictation()
+            onTogglePhoneLink: root.togglePhoneLink()
         }
+    }
+
+    function unitRunning(state: string): bool {
+        return state === "active" || state === "activating" || state === "reloading";
+    }
+
+    function togglePhoneLink(): void {
+        toggle.exec([Config.systemctl, "--user", "--no-block", root.phoneLinked ? "stop" : "start", "phone-link.service"]);
     }
 
     function toggleDictation(): void {
         // --no-block: starting waits for the models to load.
-        toggle.exec([Config.systemctl, "--user", "--no-block", root.running ? "stop" : "start", "auto-dictate.service"]);
+        toggle.exec([Config.systemctl, "--user", "--no-block", root.dictationRequested ? "stop" : "start", root.dictationUnit]);
     }
 
     onClicked: root.toggleDictation()
@@ -130,6 +148,22 @@ BarModule {
 
     Process {
         id: toggle
+    }
+
+    UnitWatch {
+        id: phoneWatch
+
+        bus: "session"
+        unit: "phone-link.service"
+        watching: Config.phoneLink
+    }
+
+    UnitWatch {
+        id: dictationWatch
+
+        bus: "session"
+        unit: root.dictationUnit
+        watching: Config.phoneLink
     }
 
     UnitWatch {
