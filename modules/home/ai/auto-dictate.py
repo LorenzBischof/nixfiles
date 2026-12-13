@@ -258,15 +258,6 @@ OTHERS_SPEECH_HOLD = 1.5
 OTHERS_POLL = 0.5  # seconds between looks for new streams while held down
 POLL_RUNNING = 0.3  # seconds between reads of the thread while it works...
 POLL_IDLE = 2.0  # ...and otherwise, for what a finished background task adds
-# When the agent still runs a spoken turn WORKING_WAIT seconds after its
-# chime, a soft hum, once, says it is on it: WORKING_HZ and its octave at a
-# third, swelling between 30% and 100% of WORKING_LEVEL over WORKING_SWELL
-# seconds. Sound chosen by ear 2026-12-10.
-WORKING_WAIT = 8.0
-WORKING_HZ = 220
-WORKING_SWELL = 2.0
-WORKING_LEVEL = 0.07
-WORKING_FADE = 0.3  # in at the start; out over one piece, 0.1 s, at the end
 # The sent chime falling: a message failed to send, or in a coordinator
 # thread the user's speech, close by, was skipped (unsure, too short, not
 # English). Speech skipped as another voice or far off gets nothing: mostly
@@ -274,6 +265,12 @@ WORKING_FADE = 0.3  # in at the start; out over one piece, 0.1 s, at the end
 WARN_NOTES = (880, 587)
 # "Clear context": three notes falling, the last lower than any other cue's.
 CLEAR_NOTES = (784, 587, 392)
+# The agent is blocked on the user (a pending approval or question) in a turn
+# they spoke: D minor falling, slower and louder than the other cues, once
+# per block. Sound chosen by ear 2026-12-13.
+BLOCKED_NOTES = (440, 349, 294)
+BLOCKED_NOTE_SECONDS = 0.28
+BLOCKED_LEVEL = 0.25
 HEARD_WORDS = 12  # words of a cut-off reply quoted in the next message
 # The last line of every message voice mode sends. It tells the coordinator
 # a message was spoken rather than typed, which T3's own note doesn't: that
@@ -1620,7 +1617,7 @@ class Speaker:
         self.player_name = None
         self.ducking = StreamDucking(self.current_playback)
         # Other apps are lowered for as long as a reply's player is open;
-        # cue()'s chimes and the hum don't lower them.
+        # cue()'s chimes don't lower them.
         self.others = others
         self.started = None  # when the player was given its first audio
         self.played = []  # (sentence, reply, seconds) written to the player
@@ -1776,17 +1773,18 @@ class Speaker:
         except OSError as e:
             log(f"pace not saved: {e}")
 
-    def cue(self, notes=(660, 880)):
+    def cue(self, notes=(660, 880), seconds=0.07, level=0.15):
         """A short, soft chime: two notes rising, a message is being sent;
         falling (WARN_NOTES), the user's speech was skipped or the message
         failed to send; three falling
-        (CLEAR_NOTES), the context was cleared."""
+        (CLEAR_NOTES), the context was cleared; BLOCKED_NOTES, longer and
+        louder, the agent waits on the user."""
         if not settings["readAloud"] or not settings["soundCues"] or args.dry_run:
             return
         rate = 24000
-        t = np.arange(int(rate * 0.07)) / rate
+        t = np.arange(int(rate * seconds)) / rate
         fade = np.minimum(1, np.minimum(t, t[::-1]) / 0.01)
-        notes = [np.sin(2 * np.pi * f * t) * fade * 0.15 for f in notes]
+        notes = [np.sin(2 * np.pi * f * t) * fade * level for f in notes]
         pcm = np.concatenate([np.zeros(int(rate * lead_seconds())), *notes])
         player = self.start_player(rate)
         try:
@@ -1956,8 +1954,8 @@ class Voice:
     message stay silent. The reply is a turn's last assistant message; the
     ones before it are progress notes ("I'll check the logs") that T3
     collapses under the reply, so they stay on screen only. A chime
-    says a message is going; a soft hum, WORKING_WAIT later, that the
-    agent is still running its turn.
+    says a message is going; a sad falling one, that the agent is blocked
+    on a pending request the user must answer.
     A message within RESTART of the last one to the thread restarts its turn.
 
     Speech holds the reading after a voice profile match. If the segment
@@ -1978,10 +1976,10 @@ class Voice:
         self.complained = None  # the last error told, so it is told once
         # The thread when last read: working (for wait()) includes "waiting",
         # idle while background tasks run, which T3 won't restart; running
-        # doesn't; active (for the hum) also leaves out waiting on a thread.
+        # doesn't.
         self.working = self.running = False
-        self.active = False
-        self.hum_timer = None  # the last send's, for its hum
+        # Whether the blocked cue played for the request the thread waits on.
+        self.blocked = False
         self.fresh = set()  # titles whose next message starts a fresh session
         self.last = None  # (thread, the end of its speech) of the last message
         self.reply = ""  # the reply read last, all of it, for "repeat that"
@@ -1995,60 +1993,6 @@ class Voice:
         # after its idle poll, and waits for the first.
         self.sent_event = threading.Event()
         threading.Thread(target=self.read, daemon=True).start()
-
-    def hum(self, sent):
-        """Play the working hum once, for the send numbered `sent`, if the
-        agent still runs its turn and nothing else plays. It is written 0.1 s
-        at a time into a pipe that holds little more, so speech or a reading
-        starting stops it within 0.25 s, faded out rather than cut, which
-        would click."""
-        if not self.humming(sent):
-            log("  voice: hum called off")
-            return
-        rate = 16000
-        t = np.arange(int(rate * WORKING_SWELL)) / rate
-        swell = 0.65 + 0.35 * np.sin(2 * np.pi * t / WORKING_SWELL)
-        wave_ = np.sin(2 * np.pi * WORKING_HZ * t) + 0.3 * np.sin(
-            4 * np.pi * WORKING_HZ * t
-        )
-        fade_in = np.minimum(1, t / WORKING_FADE)
-        shot = wave_ / 1.3 * swell * WORKING_LEVEL * fade_in
-        step = rate // 10
-        fade_out = np.linspace(1, 0, step)
-
-        def pcm(samples):
-            return (samples * 32767).astype("<i2").tobytes()
-
-        with self.lock:
-            if self.sent != sent:
-                return
-            player = Speaker.start_player(rate, 4096, "auto-dictate-working")
-        try:
-            for i in range(0, len(shot), step):
-                piece = shot[i : i + step]
-                last = i + step >= len(shot)
-                if last or not self.humming(sent):
-                    player.stdin.write(pcm(piece * fade_out))
-                    break
-                player.stdin.write(pcm(piece))  # blocks while the pipe is full
-                player.stdin.flush()
-            player.stdin.close()
-        except (BrokenPipeError, ValueError):
-            pass
-        player.wait()
-
-    def humming(self, sent):
-        """Whether the hum for send `sent` may (still) play."""
-        return (
-            self.sent == sent
-            and self.active
-            and settings["readAloud"]
-            and settings["soundCues"]
-            and not args.dry_run
-            and not recording
-            and not self.speaker.busy
-            and self.speaker.held is None
-        )
 
     def wait(self, limit=180):
         """With --file: wait for the reply to be read before exiting."""
@@ -2088,7 +2032,7 @@ class Voice:
         with self.lock:
             self.sent += 1  # invalidate a reply read in flight
             self.thread = None
-            self.active = self.running = self.working = False
+            self.running = self.working = self.blocked = False
             self.last = None
             self.reply = ""
             self.speaker.stop()
@@ -2144,13 +2088,8 @@ class Voice:
 
         The chime plays first, not once T3 has the message: its round trip
         took 0.17s median and 0.74s p90 over 2026-12-03..10, longer than
-        transcribing. A failure gets WARN_NOTES after it, and a notice.
-        The working hum is timed from the chime too, and each chime calls
-        off the last one's."""
+        transcribing. A failure gets WARN_NOTES after it, and a notice."""
         self.speaker.cue()
-        chimed = time.monotonic()
-        if self.hum_timer is not None:
-            self.hum_timer.cancel()
         try:
             if thread is None:
                 thread = self.find(title)
@@ -2201,12 +2140,6 @@ class Voice:
             self.sent += 1
             self.thread, self.spoken, self.aloud = thread, set(), True
             self.after = last[-1]["position"] if last else -1
-            sent = self.sent
-        self.hum_timer = threading.Timer(
-            chimed + WORKING_WAIT - time.monotonic(), self.hum, (sent,)
-        )
-        self.hum_timer.daemon = True
-        self.hum_timer.start()
         self.sent_event.set()
         log(f"  voice: following {thread}")
         self.complained = None
@@ -2282,9 +2215,6 @@ class Voice:
                 info = result["thread"]
                 status = info["status"]
             except (T3Error, LookupError, TypeError, ValueError) as e:
-                with self.lock:
-                    if self.thread == thread and self.sent == sent:
-                        self.active = False  # no hum for a thread it can't see
                 self.complain(e)
                 time.sleep(POLL_IDLE)
                 continue
@@ -2327,17 +2257,34 @@ class Voice:
                 settled = settled and over and item["status"] != "running"
                 if settled:
                     done, done_aloud = item["position"], aloud
-            # The hum, like the reading, is for turns the user spoke: after a
-            # typed message (or one from another thread) it stays silent.
-            # A read begun before the last send may predate its turn.
+            # The blocked cue, like the reading, is for turns the user spoke:
+            # after a typed message (or one from another thread) it stays
+            # silent. A read begun before the last send may predate its turn.
+            # It plays once, when the thread's pending requests appear and
+            # nothing else plays (else the next read tries again), and again
+            # only after they were all answered.
             with self.lock:
                 current = self.thread == thread and self.sent == sent
-                if current:
-                    self.active = (
-                        self.running and aloud and not info.get("blockedOnThreadWait")
-                    )
+                blocked = info.get("pendingRequestCount", 0) > 0
+                cue = (
+                    current
+                    and aloud
+                    and blocked
+                    and not self.blocked
+                    and not recording
+                    and not self.speaker.busy
+                    and self.speaker.held is None
+                )
+                if current and (cue or not blocked):
+                    self.blocked = cue
                 if current and done != after:
                     self.after, self.aloud = done, done_aloud
+            if cue:
+                log("  voice: blocked on a request")
+                try:
+                    self.speaker.cue(BLOCKED_NOTES, BLOCKED_NOTE_SECONDS, BLOCKED_LEVEL)
+                except OSError as e:
+                    log(f"  voice: blocked cue failed: {e}")
             self.sent_event.wait(
                 POLL_RUNNING
                 if working or info.get("pendingBackgroundTasks")
