@@ -258,19 +258,16 @@ OTHERS_SPEECH_HOLD = 1.5
 OTHERS_POLL = 0.5  # seconds between looks for new streams while held down
 POLL_RUNNING = 0.3  # seconds between reads of the thread while it works...
 POLL_IDLE = 2.0  # ...and otherwise, for what a finished background task adds
-# The sent chime falling: a message failed to send, or in a coordinator
-# thread the user's speech, close by, was skipped (unsure, too short, not
-# English). Speech skipped as another voice or far off gets nothing: mostly
-# others and the room.
-WARN_NOTES = (880, 587)
+# The warning: a message failed to send, or in a coordinator thread the
+# user's speech, close by, was skipped (unsure, too short, not English).
+# Speech skipped as another voice or far off gets nothing: mostly others and
+# the room. As short and soft as the sent chime, told apart from it by its
+# notes alone: two low ones falling a minor third (G4, E-flat 4), below the
+# sent chime's rising 660 and 880 Hz. TODO: chosen by guess 2026-12-13, not
+# yet by ear.
+WARN_NOTES = (392, 311)
 # "Clear context": three notes falling, the last lower than any other cue's.
 CLEAR_NOTES = (784, 587, 392)
-# The agent is blocked on the user (a pending approval or question) in a turn
-# they spoke: D minor falling, slower and louder than the other cues, once
-# per block. Sound chosen by ear 2026-12-13.
-BLOCKED_NOTES = (440, 349, 294)
-BLOCKED_NOTE_SECONDS = 0.28
-BLOCKED_LEVEL = 0.25
 HEARD_WORDS = 12  # words of a cut-off reply quoted in the next message
 # The last line of every message voice mode sends. It tells the coordinator
 # a message was spoken rather than typed, which T3's own note doesn't: that
@@ -1773,18 +1770,17 @@ class Speaker:
         except OSError as e:
             log(f"pace not saved: {e}")
 
-    def cue(self, notes=(660, 880), seconds=0.07, level=0.15):
+    def cue(self, notes=(660, 880)):
         """A short, soft chime: two notes rising, a message is being sent;
-        falling (WARN_NOTES), the user's speech was skipped or the message
-        failed to send; three falling
-        (CLEAR_NOTES), the context was cleared; BLOCKED_NOTES, longer and
-        louder, the agent waits on the user."""
+        low and falling (WARN_NOTES), the user's speech was skipped or the
+        message failed to send; three falling (CLEAR_NOTES), the context was
+        cleared."""
         if not settings["readAloud"] or not settings["soundCues"] or args.dry_run:
             return
         rate = 24000
-        t = np.arange(int(rate * seconds)) / rate
+        t = np.arange(int(rate * 0.07)) / rate
         fade = np.minimum(1, np.minimum(t, t[::-1]) / 0.01)
-        notes = [np.sin(2 * np.pi * f * t) * fade * level for f in notes]
+        notes = [np.sin(2 * np.pi * f * t) * fade * 0.15 for f in notes]
         pcm = np.concatenate([np.zeros(int(rate * lead_seconds())), *notes])
         player = self.start_player(rate)
         try:
@@ -1954,8 +1950,7 @@ class Voice:
     message stay silent. The reply is a turn's last assistant message; the
     ones before it are progress notes ("I'll check the logs") that T3
     collapses under the reply, so they stay on screen only. A chime
-    says a message is going; a sad falling one, that the agent is blocked
-    on a pending request the user must answer.
+    says a message is going.
     A message within RESTART of the last one to the thread restarts its turn.
 
     Speech holds the reading after a voice profile match. If the segment
@@ -1978,8 +1973,6 @@ class Voice:
         # idle while background tasks run, which T3 won't restart; running
         # doesn't.
         self.working = self.running = False
-        # Whether the blocked cue played for the request the thread waits on.
-        self.blocked = False
         self.fresh = set()  # titles whose next message starts a fresh session
         self.last = None  # (thread, the end of its speech) of the last message
         self.reply = ""  # the reply read last, all of it, for "repeat that"
@@ -2032,7 +2025,7 @@ class Voice:
         with self.lock:
             self.sent += 1  # invalidate a reply read in flight
             self.thread = None
-            self.running = self.working = self.blocked = False
+            self.running = self.working = False
             self.last = None
             self.reply = ""
             self.speaker.stop()
@@ -2257,34 +2250,10 @@ class Voice:
                 settled = settled and over and item["status"] != "running"
                 if settled:
                     done, done_aloud = item["position"], aloud
-            # The blocked cue, like the reading, is for turns the user spoke:
-            # after a typed message (or one from another thread) it stays
-            # silent. A read begun before the last send may predate its turn.
-            # It plays once, when the thread's pending requests appear and
-            # nothing else plays (else the next read tries again), and again
-            # only after they were all answered.
+            # A read begun before the last send may predate its turn.
             with self.lock:
-                current = self.thread == thread and self.sent == sent
-                blocked = info.get("pendingRequestCount", 0) > 0
-                cue = (
-                    current
-                    and aloud
-                    and blocked
-                    and not self.blocked
-                    and not recording
-                    and not self.speaker.busy
-                    and self.speaker.held is None
-                )
-                if current and (cue or not blocked):
-                    self.blocked = cue
-                if current and done != after:
+                if self.thread == thread and self.sent == sent and done != after:
                     self.after, self.aloud = done, done_aloud
-            if cue:
-                log("  voice: blocked on a request")
-                try:
-                    self.speaker.cue(BLOCKED_NOTES, BLOCKED_NOTE_SECONDS, BLOCKED_LEVEL)
-                except OSError as e:
-                    log(f"  voice: blocked cue failed: {e}")
             self.sent_event.wait(
                 POLL_RUNNING
                 if working or info.get("pendingBackgroundTasks")
