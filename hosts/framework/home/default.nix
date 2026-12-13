@@ -74,7 +74,6 @@ in
   # The "-" keeps a missing mic from blocking dictation.
   systemd.user.services.auto-dictate.Service.ExecStartPre =
     "-${lib.getExe' pkgs.pulseaudio "pactl"} set-source-volume alsa_input.pci-0000_c1_00.6.analog-stereo 18104";
-  my.programs.coordinator.enable = true;
 
   services.kanshi = {
     enable = true;
