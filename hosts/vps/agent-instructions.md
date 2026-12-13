@@ -57,6 +57,10 @@ Keep a branch's history the way it should land on main: one logical change per c
 
 You open PRs yourself only on public `LorenzBischof` repos (see "Contributing"). Any other PR or MR the user opens from your link: never open one yourself, not even with a push option such as `git push -o merge_request.create`.
 
+### Owning a change to the end
+
+In a public `LorenzBischof` repo, take your change through review ("Before pushing for a PR") to an open PR linked to your thread; don't stop at local commits or ask whether to push. Other repos keep their own workflow. If you can't or shouldn't deliver it, say where the commits are.
+
 ### Unrelated tasks
 
 When the user raises a task unrelated to the one you're on, don't take it up in this chat: start a separate agent on it, tell the user where to find it, and carry on with your own task.
@@ -126,7 +130,7 @@ A change that is only agent prose (instructions, skills, helper briefs) skips `b
 
 Read all their findings before fixing anything. Fix what holds up. Review once. Fixes for their findings and other small follow-ups get no new review. A substantial rework or a new part (a file, a feature) gets one, and so does a fix that replaces logic rather than patching a line, scoped to the commits since the last review (`LAST_REVIEWED...HEAD`) rather than the whole diff.
 
-Right before pushing to an existing PR's branch or running `gh pr edit` on it, check `gh pr view N -R OWNER/REPO --json state`: the user may have merged or closed it since you last looked. If it is no longer `OPEN`, put the commits on a new branch from `origin/main` and open a new PR.
+Right before pushing to an existing PR's branch or running `gh pr edit` on it, check `gh pr view N -R OWNER/REPO --json state`: the user may have merged or closed it since you last looked. If it is no longer `OPEN`, put the commits on a new branch from `origin/main` and deliver them again.
 
 ### After giving a compare link
 
