@@ -61,9 +61,7 @@ thread and --dry-run logs what would be read aloud.
 While the --phone-link file exists, the call is heard rather than the microphone, and
 replies and cues go into it. Everything said goes to the latest coordinator
 thread, nothing is typed, and the bar's switches in PHONE_SWITCHES are
-overridden: the earbuds hear only the user, and the phone cancels the
-reply's echo, so neither the voice profile nor C50 is asked, and any speech
-cuts a reply off.
+overridden.
 When --local-dictation is set, the microphone opens only while that directory
 exists, independently of whether the call is enabled.
 
@@ -391,12 +389,11 @@ SWITCHES = {
     "segmentDescription": "",
 }
 # The switches as the phone link has them, whatever the bar says: nobody
-# watches the laptop's screen, and only the user is in the earbuds.
+# watches the laptop's screen.
 PHONE_SWITCHES = {
     "autoSend": True,
     "readAloud": True,
     "soundCues": True,
-    "voiceProfile": False,
 }
 
 
@@ -600,7 +597,7 @@ class VoiceProbe:
                 return False
             listener = self.listener
             use_profile = self.profile_enabled()
-            if not use_profile and not phone and self.voiced < LIVE_ECHO_SPEECH:
+            if not use_profile and self.voiced < LIVE_ECHO_SPEECH:
                 self.next_check = LIVE_ECHO_SPEECH
                 return False
             gen = self.generation
@@ -612,11 +609,8 @@ class VoiceProbe:
             )
             frames_so_far = self.frames.copy()
         try:
-            # On the phone, any speech is the user's: it matches unheard.
-            matched, summary = (
-                (True, "phone")
-                if phone
-                else listener.check(np.concatenate(frames_so_far), use_profile)
+            matched, summary = listener.check(
+                np.concatenate(frames_so_far), use_profile
             )
         except Exception as e:
             log(f"  live voice check failed: {e}")
@@ -630,10 +624,10 @@ class VoiceProbe:
                 return True
             profile_match = matched and use_profile and self.profile_enabled()
             if matched and (not use_profile or profile_match):
-                if profile_match or phone:
+                if profile_match:
                     self.matched = gen
                     if self.playback is not None:
-                        self.barged = self.speaker.hold(self.playback, phone)
+                        self.barged = self.speaker.hold(self.playback)
                 self.finish_live()
                 log(f"  live voice: matched at {speech_s:.2f}s ({summary})")
             elif voiced_count >= LIVE_DECIDE_SPEECH:
@@ -2706,12 +2700,10 @@ def judge(
     # Who spoke is told while Parakeet transcribes, in its own process.
     # Its reply is read even if that fails, or the next segment would get it.
     transcribe.send(audio if before is None else np.concatenate([before, audio]))
-    c50 = None  # not asked on the phone
     try:
-        if not phone:
-            similar, c50 = listener(audio, similar)
-            if on_voice is not None:
-                on_voice(similar, c50)
+        similar, c50 = listener(audio, similar)
+        if on_voice is not None:
+            on_voice(similar, c50)
     finally:
         whole, all_words, language = transcribe.receive()
     if before is not None and not all_words:
@@ -2760,9 +2752,7 @@ def judge(
     if third < MIN_THIRD:
         unsure.append(f"weakest third {third:.2f}")
     scores = f"top {top:.2f} weakest third {third:.2f}, "
-    scores += ("" if similar is None else f"voice {similar:.2f} ") + (
-        "phone" if c50 is None else f"C50 {c50:.0f}"
-    )
+    scores += ("" if similar is None else f"voice {similar:.2f} ") + f"C50 {c50:.0f}"
     # The probe's score, for the log only: of all Parakeet heard, as "p" is,
     # and "none" where it gave none, never 0.
     if language is not None:
@@ -2792,7 +2782,7 @@ def judge(
     other = []
     if similar is not None and similar < MIN_VOICE and settings["voiceProfile"]:
         other.append(f"voice profile {similar:.2f}")
-    if c50 is not None and c50 < MIN_C50:
+    if c50 < MIN_C50:
         other.append(f"echo C50 {c50:.0f}")
     if other:  # another voice: ends the utterance, as a drop does
         return verdict("skipped", ", ".join(other), (None, words, False))
