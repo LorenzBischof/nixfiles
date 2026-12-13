@@ -116,6 +116,8 @@ Have a `screenshotter` helper capture them, with the task "Capture CHANGE from B
 
 ### Before pushing for a PR
 
+A small change skips the review and goes straight to pushing. A change is small when its whole diff is a few lines (about 20 changed lines at most) that you can check by reading them, it adds no new file, feature or logic, and it could not affect security (see below). A typo or wording fix, a renamed value, a version or hash bump, a one-line config tweak and the like qualify. When unsure whether a change is small, review it. Everything else, including a small change that does affect security, is reviewed. Skipping the review leaves ordinary verification as it is: still build, test and check the change as the task needs, and give a user-facing change its screenshot.
+
 Have the change reviewed first, for bugs, for what it could do without and for security: start the `bug-reviewer`, `simplifier` and `security-reviewer` helpers at once, each with the task "Review git diff BASE...HEAD in REPO_PATH. WHAT_IT_IS_FOR.", and wait for all of them.
 
 Start `security-reviewer` only when the change could affect security: where secrets go, who can access what, how untrusted input is handled, or what code is trusted.
