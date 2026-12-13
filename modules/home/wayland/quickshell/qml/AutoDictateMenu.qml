@@ -17,6 +17,8 @@ Column {
     required property var settings
     // The phone-link unit's state, see AutoDictate.qml.
     required property string phoneLinkState
+    // Whether the phone is in a call.
+    required property bool phoneConnected
 
     signal toggleDictation
     signal togglePhoneLink
@@ -174,7 +176,7 @@ Column {
         icon: root.phoneLinkState === "active" ? "󰏶" : "󰷯"
         text: "Phone link"
         checked: root.phoneLinkState === "active"
-        detail: root.phoneLinkState === "active" ? "on" : root.phoneLinkState === "activating" ? "starting" : "off"
+        detail: root.phoneConnected ? "connected" : root.phoneLinkState === "active" ? "waiting" : root.phoneLinkState === "activating" ? "starting" : "off"
 
         onClicked: root.togglePhoneLink()
     }

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Quickshell.Io
+import Quickshell.Services.Pipewire
 
 // The toggle for always-on English dictation, which runs as the auto-dictate
 // user unit (modules/home/ai/default.nix). The unit owns the state: this only
@@ -20,6 +21,11 @@ BarModule {
     // The phone-link unit (modules/home/ai/phone-link.nix), switched in the menu.
     readonly property string phoneLinkState: phoneWatch.current?.active ?? "inactive"
     readonly property bool phoneLinked: root.unitRunning(root.phoneLinkState)
+    // The phone is in a call: baresip plays its audio into phone-link-in only
+    // while one is up, which shows as a link to that sink (the sink itself
+    // exists only while the phone-link unit runs). PipeWire pushes
+    // the link's coming and going, and a restarted bar finds it still there.
+    readonly property bool phoneConnected: Pipewire.linkGroups.values.some(link => link.target?.name === "phone-link-in")
     readonly property string dictationUnit: Config.phoneLink ? "auto-dictate-local.service" : "auto-dictate.service"
     readonly property string dictationState: Config.phoneLink ? (dictationWatch.current?.active ?? "inactive") : root.activeState
     readonly property bool dictationRequested: root.unitRunning(root.dictationState)
@@ -36,8 +42,11 @@ BarModule {
     // changes while dictation is on; colour and the pulse below tell them apart.
     // Recording is red, as voxtype's own waveform is while it listens; reading a
     // reply aloud is the accent colour.
-    text: root.running ? "󰗋" : "󰻔"
-    textColor: root.recording ? Config.alert : root.speaking ? Config.accent : root.activeState === "active" ? Config.ok : root.running ? Config.subtle : Config.foreground
+    //
+    // A phone in a call has a glyph of its own, since the listener then hears
+    // it rather than the microphone; recording and speaking still colour it.
+    text: root.phoneConnected ? "󰏶" : root.running ? "󰗋" : "󰻔"
+    textColor: root.recording ? Config.alert : root.speaking ? Config.accent : root.activeState === "active" || root.phoneConnected ? Config.ok : root.running ? Config.subtle : Config.foreground
 
     // Segments open and close every few seconds, so every change eases rather
     // than cuts.
@@ -77,8 +86,10 @@ BarModule {
         easing.type: Easing.OutSine
     }
     tooltipText: {
+        if (root.phoneConnected)
+            return root.recording ? "Phone connected, recording" : root.speaking ? "Phone connected, reading the reply aloud" : "Phone connected";
         if (root.phoneLinkState === "active")
-            return "Phone link on";
+            return "Phone link on, waiting for the phone";
         if (root.recording)
             return "Auto-dictation recording";
         if (root.speaking)
@@ -100,6 +111,7 @@ BarModule {
             running: root.dictationRequested
             settings: switches
             phoneLinkState: root.phoneLinkState
+            phoneConnected: root.phoneConnected
 
             onToggleDictation: root.toggleDictation()
             onTogglePhoneLink: root.togglePhoneLink()
