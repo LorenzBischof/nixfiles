@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Quickshell.Bluetooth
 import Quickshell.Services.Pipewire
 
 BarModule {
@@ -13,12 +14,33 @@ BarModule {
     // same number pavucontrol shows.
     readonly property int volume: audio ? Math.round(audio.volume * 100) : 0
 
+    // PipeWire stamps a Bluetooth output with the device's address but not its
+    // kind, so the kind comes from BlueZ's record of the same device.
+    readonly property string btAddress: root.sink?.properties["api.bluez5.address"] ?? ""
+    readonly property var btDevice: root.btAddress ? Bluetooth.devices.values.find(dev => dev.address === root.btAddress) ?? null : null
+    // HFP, the profile PipeWire names "headset-head-unit", trades music for a
+    // mono call link so the headset's mic can send. WirePlumber enters it by
+    // itself when something records from the headset, so it is otherwise
+    // only heard, as music turning flat.
+    readonly property bool handsFree: root.sink?.properties["api.bluez5.profile"] === "headset-head-unit"
+
     visible: root.audio !== null
     buttons: Qt.MiddleButton
 
-    text: Config.volumeIcon(root.audio?.volume ?? 0, root.muted)
-    textColor: root.muted ? Config.alert : Config.foreground
-    tooltipText: root.muted ? "Muted" : `${root.volume}%`
+    // A Bluetooth output shows the device it plays on -- the same glyph as its
+    // row in the bluetooth menu -- in place of the level ramp, and turns
+    // yellow in hands-free. The level stays in the tooltip and the scroll
+    // readout. Mute still wins.
+    text: {
+        if (root.btAddress && !root.muted)
+            return root.btDevice ? Config.bluetoothIcon(root.btDevice.icon) : "󰋎";
+        return Config.volumeIcon(root.audio?.volume ?? 0, root.muted);
+    }
+    textColor: root.muted ? Config.alert : root.handsFree ? Config.warning : Config.foreground
+    tooltipText: {
+        const level = root.muted ? "Muted" : `${root.volume}%`;
+        return root.handsFree ? `${level} · hands-free (mono)` : level;
+    }
 
     onClicked: button => {
         if (button === Qt.MiddleButton && root.audio)
