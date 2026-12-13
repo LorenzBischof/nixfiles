@@ -153,9 +153,9 @@ Column {
     }
 
     // The sounds that aren't speech: the chime when a message is sent, the
-    // falling chime when the user's own speech was skipped, and the hum when
-    // the agent is still working 8 s after a spoken message. Read replies
-    // aloud off silences them too.
+    // falling chime when the user's own speech was skipped, and the longer,
+    // sadder one when the agent is blocked on a request only the user can
+    // answer. Read replies aloud off silences them too.
     MenuRow {
         width: parent.width
         visible: Config.autoDictateVoice
