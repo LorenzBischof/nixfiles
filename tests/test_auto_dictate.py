@@ -1233,19 +1233,43 @@ class UtteranceTests(unittest.TestCase):
         )
 
 
+class CueTests(unittest.TestCase):
+    """The warning cue is as short and soft as the send chime, and differs
+    from it in its notes alone."""
+
+    def play(self, *notes):
+        speaker = dictate.Speaker.__new__(dictate.Speaker)
+        player = Mock()
+        with (
+            patch.object(dictate, "settings", dictate.SWITCHES.copy()),
+            patch.object(dictate, "lead_seconds", return_value=0),
+            patch.object(dictate.Speaker, "start_player", return_value=player),
+            patch.object(dictate.threading, "Thread"),
+        ):
+            speaker.cue(*notes)
+        return np.frombuffer(player.stdin.write.call_args.args[0], dtype="<i2")
+
+    def test_warning_has_the_length_and_level_of_the_send_chime(self):
+        send, warn = self.play(), self.play(dictate.WARN_NOTES)
+        self.assertEqual(len(warn), len(send))
+        self.assertAlmostEqual(abs(warn).max(), abs(send).max(), delta=300)
+
+    def test_warning_falls_below_the_send_chime(self):
+        first, second = dictate.WARN_NOTES
+        self.assertGreater(first, second)
+        self.assertLess(first, 660)
+
+
 class ReplyReadingTests(unittest.TestCase):
     """Voice mode reads a turn's last message once the turn completes, and
     leaves the progress notes before it on screen."""
 
-    def read(
-        self, run_status, active_run=None, spoken=True, send=False, busy=False, **thread
-    ):
+    def read(self, run_status, active_run=None, spoken=True, send=False, **thread):
         voice = dictate.Voice.__new__(dictate.Voice)
         voice.lock = threading.Lock()
         voice.thread, voice.after, voice.sent, voice.aloud = "thread", -1, 1, True
         voice.spoken, voice.reply = set(), ""
-        voice.blocked = False
-        voice.speaker = Mock(busy=busy, held=None)
+        voice.speaker = Mock()
         voice.sent_event = Mock()
         voice.sent_event.wait.side_effect = StopIteration  # one pass only
 
@@ -1300,58 +1324,8 @@ class ReplyReadingTests(unittest.TestCase):
         voice.speaker.say.assert_not_called()
         self.assertEqual(voice.after, -1)  # the whole turn is read again
 
-    def test_cues_once_when_a_spoken_turn_is_blocked(self):
-        voice = self.read("running", active_run="run-1", pendingRequestCount=1)
-        voice.speaker.cue.assert_called_once_with(
-            dictate.BLOCKED_NOTES, dictate.BLOCKED_NOTE_SECONDS, dictate.BLOCKED_LEVEL
-        )
-        self.assertTrue(voice.blocked)
-
-    def test_cues_no_second_time_for_the_same_block(self):
-        voice = self.read("running", active_run="run-1", pendingRequestCount=1)
-        voice.speaker.cue.reset_mock()
-        with self.assertRaises(StopIteration):
-            voice.read()
-        voice.speaker.cue.assert_not_called()
-
-    def test_cues_again_after_the_request_was_answered(self):
-        voice = self.read("running", active_run="run-1", pendingRequestCount=1)
-        voice.t3.call.side_effect()["thread"]["pendingRequestCount"] = 0
-        with self.assertRaises(StopIteration):
-            voice.read()
-        self.assertFalse(voice.blocked)
-        voice.t3.call.side_effect()["thread"]["pendingRequestCount"] = 2
-        voice.speaker.cue.reset_mock()
-        with self.assertRaises(StopIteration):
-            voice.read()
-        voice.speaker.cue.assert_called_once()
-
-    def test_waits_for_what_else_plays_before_cueing(self):
-        voice = self.read(
-            "running", active_run="run-1", pendingRequestCount=1, busy=True
-        )
-        voice.speaker.cue.assert_not_called()
-        self.assertFalse(voice.blocked)
-        voice.speaker.busy = False
-        with self.assertRaises(StopIteration):
-            voice.read()
-        voice.speaker.cue.assert_called_once()
-
-    def test_no_cue_while_a_turn_runs_unblocked(self):
-        voice = self.read("running", active_run="run-1")
-        voice.speaker.cue.assert_not_called()
-
-    def test_no_cue_for_a_typed_turn(self):
-        voice = self.read(
-            "running", active_run="run-1", spoken=False, pendingRequestCount=1
-        )
-        voice.speaker.cue.assert_not_called()
-
-    def test_read_begun_before_a_newer_send_does_not_cue(self):
-        voice = self.read(
-            "running", active_run="run-1", send=True, pendingRequestCount=1
-        )
-        voice.speaker.cue.assert_not_called()
+    def test_read_begun_before_a_newer_send_reads_nothing(self):
+        voice = self.read("completed", send=True)
         voice.speaker.say.assert_not_called()
 
     def test_reads_nothing_of_an_interrupted_turn(self):
