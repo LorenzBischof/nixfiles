@@ -740,9 +740,11 @@ def microphone():
     volume = ((info[source].get("params") or {}).get("Props") or [{}])[0]
     level = max(volume.get("channelVolumes") or [1.0])  # linear amplitude
     return {
-        "microphone": f"{p.get('node.description')} ({port})"
-        if port
-        else p.get("node.description"),
+        "microphone": (
+            f"{p.get('node.description')} ({port})"
+            if port
+            else p.get("node.description")
+        ),
         "gain_db": round(20 * math.log10(level), 1) if level > 0 else None,
     }
 
@@ -1927,6 +1929,13 @@ class Speaker:
                 pass
 
 
+def at(thread):
+    """The T3 tool arguments that locate a thread, given as (environmentId,
+    threadId), the environment None for one on this machine."""
+    env, thread_id = thread
+    return {"threadId": thread_id, **({"environmentId": env} if env else {})}
+
+
 class Voice:
     """Talking to a T3 thread rather than dictating into it.
 
@@ -1996,13 +2005,13 @@ class Voice:
         """Resolve the latest top-level thread when a phone command is ready."""
         try:
             latest = max(
-                (t for t in self.threads() if not t.get("parentThreadId")),
+                (t for t in self.threads(complete=True) if not t.get("parentThreadId")),
                 key=lambda t: t["updatedAt"],
                 default=None,
             )
             if latest is None:
                 raise T3Error("no top-level coordinator thread")
-            return latest["threadId"], latest["title"]
+            return (latest["environmentId"], latest["threadId"]), latest["title"]
         except (T3Error, LookupError, TypeError, ValueError) as e:
             self.complain(e)
             self.speaker.cue(WARN_NOTES)
@@ -2064,6 +2073,8 @@ class Voice:
         transcribing. A failure gets WARN_NOTES after it, and a notice."""
         self.speaker.cue()
         try:
+            if isinstance(thread, str):  # --coordinator-thread: one on this machine
+                thread = (None, thread)
             if thread is None:
                 thread = self.find(title)
             if thread is None:
@@ -2071,13 +2082,13 @@ class Voice:
             last = self.t3.call(
                 "t3_thread_read",
                 {
-                    "threadId": thread,
+                    **at(thread),
                     "view": "activity",
                     "limit": 1,
                     "maxCharsPerItem": 1,
                 },
             )["items"]
-            message = {"threadId": thread, "message": text, "mode": "auto"}
+            message = {**at(thread), "message": text, "mode": "auto"}
             key = thread if phone else title
             if key in self.fresh:
                 message["freshContext"] = True
@@ -2125,29 +2136,64 @@ class Voice:
 
     def find(self, title):
         """The coordinator thread with this title, the one updated last if
-        several have it."""
+        several on one machine have it. The window title names no machine,
+        so threads of this title on two machines are refused rather than
+        one guessed: the message could go to the one not on screen."""
         named = sorted(
             (t for t in self.threads() if t["title"] == title),
             key=lambda t: t["updatedAt"],
         )
-        return named[-1]["threadId"] if named else None
+        if len({t["environmentId"] for t in named}) > 1:
+            raise T3Error(
+                f"coordinator threads called {title!r} on several machines: rename one"
+            )
+        return (named[-1]["environmentId"], named[-1]["threadId"]) if named else None
 
-    def threads(self):
-        """The coordinator project's threads, excluding subagents on the phone."""
-        projects = self.t3.call("t3_project_list", {"limit": 200})["projects"]
-        ids = [
-            p["id"]
-            for p in projects
-            if p["title"] == self.project and not p.get("deletedAt")
-        ]
-        if not ids:
+    def threads(self, complete=False):
+        """The coordinator project's threads, here and on each reachable
+        linked machine (the vps), excluding subagents on the phone. Each
+        gets the environmentId it is at, None here: T3 shows a linked
+        machine's threads in the same window under the same project title,
+        but its tools see only this machine's without that machine's id.
+
+        A reachable machine that fails to answer is left out, unless
+        `complete`: the phone sends to the latest thread anywhere, and
+        without that machine's it could pick an older one unawares."""
+        places = [None]
+        try:
+            places += [
+                link["environmentId"]
+                for link in self.t3.call("t3_environment_links", {})["links"]
+                if link.get("status") == "reachable"
+            ]
+        except T3Error as e:
+            if complete:
+                raise T3Error(f"linked machines unknown: {e}")
+            log(f"  voice: linked environments: {e}")
+        found, threads = False, []
+        for env in places:
+            where = {"environmentId": env} if env else {}
+            try:
+                projects = self.t3.call("t3_project_list", {**where, "limit": 200})[
+                    "projects"
+                ]
+                for p in projects:
+                    if p["title"] != self.project or p.get("deletedAt"):
+                        continue
+                    found = True
+                    params = {**where, "projectId": p["id"], "limit": 50}
+                    if phone:
+                        params["includeSubagents"] = False
+                    for t in self.t3.call("t3_thread_list", params)["threads"]:
+                        threads.append({**t, "environmentId": env})
+            except T3Error as e:
+                if env is None:
+                    raise
+                if complete:
+                    raise T3Error(f"linked machine {env} did not answer: {e}")
+                log(f"  voice: {env}: {e}")  # the linked machine may be away
+        if not found:
             raise T3Error(f"no T3 project called {self.project}")
-        threads = []
-        for project in ids:
-            params = {"projectId": project, "limit": 50}
-            if phone:
-                params["includeSubagents"] = False
-            threads += self.t3.call("t3_thread_list", params)["threads"]
         return threads
 
     def read(self):
@@ -2174,7 +2220,7 @@ class Voice:
                     result = self.t3.call(
                         "t3_thread_read",
                         {
-                            "threadId": thread,
+                            **at(thread),
                             "view": "messages",
                             "afterPosition": page_after,
                             "limit": 50,
