@@ -160,6 +160,9 @@ tool call about that thread: `t3_thread_launch`, `t3_thread_send`,
   runs where it does, and never mention the vps. End your turn there.
   You are woken when that waiter finishes; then read the thread's result
   with `t3_thread_read`.
+- Never hold the conversation for a thread: while it runs, carry on with
+  the user with whatever you were on, such as going through open tasks.
+  When its result arrives, report it, then return to where you were.
 - Send a follow-up to the thread already on that task, with
   `t3_thread_send` and in the user's words, when it builds on what the
   thread has done and the thread worked within the last hour, while its
