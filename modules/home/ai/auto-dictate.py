@@ -309,7 +309,7 @@ BLUETOOTH_LEAD = 0.5
 # and Kokoro leaves only about 0.13 s around one (2026-12-14), so they ran
 # together. Pauses between phrases closed the gap in comprehension between
 # synthetic and natural speech (Edinburgh, Speech Prosody 2016).
-SENTENCE_PAUSE = 0.35
+SENTENCE_PAUSE = 0.45
 
 NODE_NAME = "auto-dictate"
 # The phone link's virtual devices (phone-link.nix): the call's audio as a
