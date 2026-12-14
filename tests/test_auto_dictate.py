@@ -1418,10 +1418,9 @@ class CueTests(unittest.TestCase):
 
 
 class ReplyReadingTests(unittest.TestCase):
-    """Voice mode reads a turn's last message once the turn completes, and
-    leaves the progress notes before it on screen."""
+    """Voice mode reads each message of the thread once it is finished."""
 
-    def read(self, run_status, active_run=None, spoken=True, send=False, **thread):
+    def read(self, send=False, last_status="completed"):
         voice = dictate.Voice.__new__(dictate.Voice)
         voice.lock = threading.Lock()
         voice.thread, voice.after, voice.sent, voice.aloud = (
@@ -1439,7 +1438,6 @@ class ReplyReadingTests(unittest.TestCase):
             return {
                 "position": position,
                 "itemId": f"item-{position}",
-                "runId": "run-1",
                 "type": kind,
                 "status": status,
                 "text": text,
@@ -1457,43 +1455,48 @@ class ReplyReadingTests(unittest.TestCase):
                 item(
                     1,
                     "user_message",
-                    "Check the logs." + (f"\n\n{dictate.SPOKEN}" if spoken else ""),
+                    f"Check the logs.\n\n{dictate.SPOKEN}",
                 ),
                 item(2, "assistant_message", "I'll check the logs."),
-                item(5, "assistant_message", "The logs are clean."),
+                item(
+                    5,
+                    "assistant_message",
+                    "The logs are clean.",
+                    last_status,
+                ),
             ],
             "hasMore": False,
-            "thread": {
-                "status": "running" if active_run else "completed",
-                "activeRunId": active_run,
-                **thread,
-            },
-            "recentRuns": [{"runId": "run-1", "status": run_status}],
+            "thread": {"status": "completed"},
         }
         with self.assertRaises(StopIteration):
             voice.read()
         return voice
 
-    def test_reads_only_the_last_message_of_a_completed_turn(self):
-        voice = self.read("completed")
-        voice.speaker.say.assert_called_once_with(
-            "The logs are clean.", reply=(1, "item-5")
+    def test_reads_every_finished_message(self):
+        voice = self.read()
+        self.assertEqual(
+            [c.args[0] for c in voice.speaker.say.call_args_list],
+            ["I'll check the logs.", "The logs are clean."],
         )
         self.assertEqual(voice.after, 5)
 
-    def test_reads_nothing_while_the_turn_runs(self):
-        voice = self.read("running", active_run="run-1")
-        voice.speaker.say.assert_not_called()
-        self.assertEqual(voice.after, -1)  # the whole turn is read again
+    def test_reads_a_message_before_its_turn_ends_but_not_while_it_streams(self):
+        voice = self.read(last_status="running")
+        voice.speaker.say.assert_called_once_with(
+            "I'll check the logs.", reply=(1, "item-2")
+        )
+        self.assertEqual(voice.after, 2)  # the streaming one is read again
+
+    def test_a_message_cut_off_is_not_read(self):
+        voice = self.read(last_status="interrupted")
+        voice.speaker.say.assert_called_once_with(
+            "I'll check the logs.", reply=(1, "item-2")
+        )
+        self.assertEqual(voice.after, 5)
 
     def test_read_begun_before_a_newer_send_reads_nothing(self):
-        voice = self.read("completed", send=True)
+        voice = self.read(send=True)
         voice.speaker.say.assert_not_called()
-
-    def test_reads_nothing_of_an_interrupted_turn(self):
-        voice = self.read("interrupted")
-        voice.speaker.say.assert_not_called()
-        self.assertEqual(voice.after, 5)
 
     def test_old_reply_cannot_start_playing_after_source_change(self):
         voice = dictate.Voice.__new__(dictate.Voice)
@@ -1586,16 +1589,17 @@ class UnheardReplyTests(unittest.TestCase):
     """A reply that waited while the user spoke on is dropped at their
     next message, which says so for the coordinator to take it up."""
 
-    def send(self, thread, fresh=()):
+    def send(self, thread, fresh=(), restart=False):
         voice = dictate.Voice.__new__(dictate.Voice)
         voice.speaker = Mock(drop_unheard=Mock(return_value=True))
         voice.t3 = Mock(call=Mock(return_value={"items": []}))
         voice.lock = threading.Lock()
-        voice.thread, voice.fresh, voice.last = ("vps", "followed"), set(fresh), None
-        voice.sent = 0
+        voice.thread, voice.fresh = ("vps", "followed"), set(fresh)
+        voice.last = (thread, 0) if restart else None
+        voice.running, voice.sent = restart, 0
         voice.sent_event = threading.Event()
         with patch.object(dictate, "phone", True), patch.object(dictate, "log"):
-            voice.send("Go on.\n\n" + dictate.SPOKEN, thread=thread)
+            voice.send("Go on.\n\n" + dictate.SPOKEN, thread=thread, start=1)
         sends = [c.args[1] for c in voice.t3.call.call_args_list]
         return voice.speaker.drop_unheard.called, sends[-1]["message"]
 
@@ -1610,6 +1614,11 @@ class UnheardReplyTests(unittest.TestCase):
 
     def test_a_fresh_session_is_not_told(self):
         dropped, message = self.send(("vps", "followed"), [("vps", "followed")])
+        self.assertTrue(dropped)
+        self.assertEqual(message, "Go on.\n\n" + dictate.SPOKEN)
+
+    def test_a_restart_is_not_told(self):
+        dropped, message = self.send(("vps", "followed"), restart=True)
         self.assertTrue(dropped)
         self.assertEqual(message, "Go on.\n\n" + dictate.SPOKEN)
 
