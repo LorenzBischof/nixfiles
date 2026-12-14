@@ -283,7 +283,7 @@ BACKCHANNEL = re.compile(
 )
 HELD_MAX = 40  # seconds a cut-off reading waits to be resumed before it is dropped
 # Said alone in a coordinator thread, these act on the reading rather than
-# being sent: stop it, read the last reply again, or read slower or faster.
+# being sent: stop it, or read the last reply again.
 STOP_READING = re.compile(
     r"^\s*(?:stop|quiet|be quiet|shush|stop (?:talking|reading))[.!]?\s*$",
     re.IGNORECASE,
@@ -292,25 +292,24 @@ REPEAT = re.compile(
     r"^\s*(?:repeat(?: that| it)?|say (?:that|it) again|come again|what did you say)[.!?]?\s*$",
     re.IGNORECASE,
 )
-SLOWER = re.compile(
-    r"^\s*(?:slower|slow down|(?:speak|talk|read) (?:more )?slow(?:er|ly))[.!]?\s*$",
-    re.IGNORECASE,
-)
-FASTER = re.compile(
-    r"^\s*(?:faster|speed up|(?:speak|talk|read) faster)[.!]?\s*$", re.IGNORECASE
-)
-PLAYBACK = (STOP_READING, REPEAT, SLOWER, FASTER)
-PACE_STEP = 1.15  # how much one "slower" or "faster" changes the pace...
-PACE_RANGE = (0.6, 1.8)  # ...within this
-PACE_FILE = (
-    Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    / "auto-dictate/pace"
-)
+PLAYBACK = (STOP_READING, REPEAT)
+# Kokoro's speed. 1.21 read too fast (2026-12-14). Its length doesn't scale
+# with 1/speed: on a 39-word reply 1.21, 1.1, 1.05 and 1.0 made 207, 193, 188
+# and 182 words a minute.
+PACE = 1.1
 # Other apps' streams lowered right now, to restore after a crash.
-DUCKED_FILE = PACE_FILE.with_name("ducked.json")
+DUCKED_FILE = (
+    Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    / "auto-dictate/ducked.json"
+)
 # Silence played first to a Bluetooth sink, which wakes from suspend only
 # once audio comes and so lost a reply's first words (2026-12-10).
 BLUETOOTH_LEAD = 0.5
+# Silence between two sentences of a reply. Each sentence is made on its own,
+# and Kokoro leaves only about 0.13 s around one (2026-12-14), so they ran
+# together. Pauses between phrases closed the gap in comprehension between
+# synthetic and natural speech (Edinburgh, Speech Prosody 2016).
+SENTENCE_PAUSE = 0.35
 
 NODE_NAME = "auto-dictate"
 # The phone link's virtual devices (phone-link.nix): the call's audio as a
@@ -1620,11 +1619,6 @@ class Speaker:
         self.played = []  # (sentence, reply, seconds) written to the player
         self.held = None  # (since, remaining sentences, words heard) of a cut
         self.making = None  # (sentence, reply) being synthesized
-        try:
-            self.pace = float(PACE_FILE.read_text())
-        except (OSError, ValueError):
-            # Kokoro's own pace read slow; 1.1 still did (2026-12-10).
-            self.pace = 1.21
         threading.Thread(target=self.run, daemon=True).start()
 
     def load(self):
@@ -1703,14 +1697,14 @@ class Speaker:
             elif self.ducking.target == playback:
                 self.ducking.set_target(None)
 
-    def hold(self, playback, any_voice=False):
-        """Hold the reply heard at onset, if it is still playing; without a
-        voice profile only for `any_voice`."""
+    def hold(self, playback):
+        """Hold the reply heard at onset, if it is still playing and the
+        voice profile is on."""
         with self.lock:
             position = self.position()
             if (
                 position is None
-                or not (settings["voiceProfile"] or any_voice)
+                or not settings["voiceProfile"]
                 or not settings["readAloud"]
             ):
                 return None
@@ -1757,18 +1751,6 @@ class Speaker:
                 return
             self.held = None
         log("  held reading dropped")
-
-    def step_pace(self, factor):
-        low, high = PACE_RANGE
-        with self.lock:
-            self.pace = min(high, max(low, self.pace * factor))
-            pace = self.pace
-        log(f"  pace {pace:.2f}")
-        try:
-            PACE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            PACE_FILE.write_text(f"{pace:.3f}\n")
-        except OSError as e:
-            log(f"pace not saved: {e}")
 
     def cue(self, notes=(660, 880)):
         """A short, soft chime: two notes rising, a message is being sent;
@@ -1846,7 +1828,7 @@ class Speaker:
         # sentence's run through the model (2026-12-10).
         try:
             self.load()
-            self.tts.generate("Hi.", sid=VOICE_ID, speed=self.pace)
+            self.tts.generate("Hi.", sid=VOICE_ID, speed=PACE)
         except Exception as e:
             log(f"speech failed to load: {e}")
             self.tts = None
@@ -1898,7 +1880,7 @@ class Speaker:
             try:
                 if self.tts is None:
                     self.load()
-                audio = self.tts.generate(sentence, sid=VOICE_ID, speed=self.pace)
+                audio = self.tts.generate(sentence, sid=VOICE_ID, speed=PACE)
             except Exception as e:
                 log(f"speech failed: {e}")
                 with self.lock:
@@ -1930,6 +1912,12 @@ class Speaker:
                     # The player ran dry in between: time from now on.
                     self.ducking.set_target(None)
                     self.started = time.monotonic() - self.length()
+                elif self.played[-1][0].endswith((".", "!", "?")):
+                    # Not after a clause of a split first sentence, nor
+                    # when the player ran dry, which paused already.
+                    self.played.append(("", reply, SENTENCE_PAUSE))
+                    pause = bytes(2 * int(SENTENCE_PAUSE * audio.sample_rate))
+                    pcm = pause + pcm
                 self.played.append((sentence, reply, seconds))
                 player = self.player
             try:
@@ -1957,8 +1945,8 @@ class Voice:
     turns out to be noise or a backchannel ("mhm"), the reading goes on
     from the sentence it cut; otherwise the message sent ends with what was
     heard, [interrupted while hearing: "..."], and then SPOKEN. The notes go last
-    because T3 shows a message from its tools by its first line. Said alone, "stop", "repeat
-    that", "slower" and "faster" act on the reading and send nothing."""
+    because T3 shows a message from its tools by its first line. Said alone, "stop" and "repeat
+    that" act on the reading and send nothing."""
 
     def __init__(self, others):
         self.project = args.coordinator_project
@@ -2042,14 +2030,6 @@ class Voice:
             with self.lock:
                 reply = self.reply
             self.speaker.say(reply)
-        elif SLOWER.match(text) or FASTER.match(text):
-            self.speaker.step_pace(1 / PACE_STEP if SLOWER.match(text) else PACE_STEP)
-            if not self.speaker.resume():
-                # Not held (no voice profile): read the sentence again at the
-                # new pace, as a cut-off reading resumes.
-                held = self.speaker.hold(self.speaker.current_playback(), True)
-                if held is not None:
-                    self.speaker.resume(held)
         else:
             return False
         return True
