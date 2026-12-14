@@ -486,6 +486,12 @@ def emit(new=None):
             notify(f"READY=1\nSTATUS={state}")
 
 
+def user_speaking():
+    """Whether a segment is open, or its commit waits on whether the user
+    goes on."""
+    return recording or commit_at is not None or commits_queued
+
+
 def set_speaking(on):
     global speaking
     with status_lock:
@@ -1795,6 +1801,25 @@ class Speaker:
             pass
         threading.Thread(target=player.wait, daemon=True).start()
 
+    def close_if_played(self):
+        """Close the player once everything written has had time to play;
+        with the lock held."""
+        if self.player is not None:
+            if time.monotonic() - self.started > self.length() + 0.3:
+                self.close()
+
+    def waits(self, generation, reply):
+        """Whether a sentence just made waits for the user to finish: it
+        would start a reading, or a new reply after the one read. Speech
+        over the reply being read is a barge-in instead (VoiceProbe)."""
+        with self.lock:
+            if generation != self.generation or not user_speaking():
+                return False
+            if self.player is not None and self.played[-1][1] == reply:
+                return False
+            self.close_if_played()
+            return True
+
     def stop(self):
         """Stop reading and drop what is queued."""
         with self.lock:
@@ -1867,12 +1892,9 @@ class Speaker:
                     self.drop_held(held)
                 time.sleep(0.05)
                 continue
-            if (
-                recording or commit_at is not None or commits_queued
-            ) and self.player is None:
-                # The user is speaking (a segment is open, or its commit
-                # waits on whether they go on): a reply waits until they are
-                # done rather than starting over them.
+            if user_speaking() and self.player is None:
+                # A reply waits until the user is done rather than starting
+                # over them; see waits() for the one being made meanwhile.
                 time.sleep(0.05)
                 continue
             reading, take = settings["readAloud"], None
@@ -1892,10 +1914,7 @@ class Speaker:
                     log("  reading switched off")
                     self.stop()
                 with self.lock:
-                    # Done once everything written has had time to play.
-                    if self.player is not None:
-                        if time.monotonic() - self.started > self.length() + 0.3:
-                            self.close()
+                    self.close_if_played()
                 continue
             if take is None:  # dropped by stop() or hold(), or reading is off
                 continue
@@ -1911,6 +1930,11 @@ class Speaker:
                 with self.lock:
                     self.making = None
                 continue
+            while self.waits(generation, reply):
+                if not settings["readAloud"]:
+                    log("  reading switched off")
+                    self.stop()  # drops this sentence too
+                time.sleep(0.05)
             samples = np.clip(np.asarray(audio.samples, dtype=np.float32), -1, 1)
             pcm = (samples * 32767).astype("<i2").tobytes()
             seconds = len(samples) / audio.sample_rate

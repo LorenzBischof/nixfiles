@@ -457,6 +457,72 @@ class PlaybackTests(unittest.TestCase):
                 self.assertEqual(reader["voiceSpeed"], speed)
                 self.assertEqual(reader["sentencePause"], pause)
 
+    def read(self, sentence, reply, settings=None):
+        """Run the speaker over one sentence, the user starting to speak
+        while it is made and going on for three sleeps, settings changing
+        to these at the first; returns how many writes they spoke over."""
+
+        class Done(BaseException):
+            pass
+
+        class Queue(dictate.queue.Queue):
+            def get_nowait(self):
+                if self.empty():
+                    raise Done
+                return super().get_nowait()
+
+        rate = 1000
+        audio = Mock(samples=[0.5] * rate, sample_rate=rate)
+
+        def generate(text, **kwargs):
+            if text == sentence:  # not the warm-up
+                dictate.recording = True
+            return audio
+
+        self.speaker.tts = Mock(generate=Mock(side_effect=generate))
+        self.speaker.load = Mock()
+        self.speaker.queue = Queue()
+        self.speaker.queue.put((self.speaker.generation, sentence, reply))
+        # Idle with nothing queued: what is left of the run would wait on it.
+        self.speaker.queued = Mock(wait=Mock(side_effect=Done))
+        sleeps, over = [], []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            self.settings.update(settings or {})
+            if len(sleeps) >= 3:
+                dictate.recording = False
+
+        self.player.stdin.write.side_effect = lambda pcm: over.append(dictate.recording)
+        with (
+            patch.object(dictate.time, "sleep", side_effect=sleep),
+            patch.object(self.speaker, "start_player", return_value=self.player),
+            self.assertRaises(Done),
+        ):
+            self.speaker.run()
+        return sum(over)
+
+    def test_a_reply_made_as_the_user_starts_speaking_waits_for_them(self):
+        self.speaker.player = None
+        self.assertEqual(self.read("Done.", "reply-2"), 0)
+        self.assertEqual(self.speaker.played[-1], ("Done.", "reply-2", 1.0))
+
+    def test_a_new_reply_does_not_follow_one_read_over_the_user(self):
+        self.now = 6  # reply-1 has played out
+        self.assertEqual(self.read("Done.", "reply-2"), 0)
+        self.player.stdin.close.assert_called_once()
+        self.assertEqual(self.speaker.played[-1], ("Done.", "reply-2", 1.0))
+
+    def test_a_reply_being_read_goes_on_over_speech(self):
+        self.now = 6  # run dry while its next sentence was made
+        self.assertEqual(self.read("More.", "reply-1"), 1)
+        self.player.stdin.close.assert_not_called()
+
+    def test_reading_switched_off_drops_the_waiting_sentence(self):
+        self.speaker.player = None
+        self.assertEqual(self.read("Done.", "reply-2", {"readAloud": False}), 0)
+        self.assertEqual(self.player.stdin.write.call_count, 0)
+
     def test_worker_passes_live_match_to_judge(self):
         seen = []
 
