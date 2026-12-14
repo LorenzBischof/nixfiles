@@ -14,6 +14,10 @@ a typed one as under "Typed replies". A thread's result that arrives without
 a new message from the user is answered the way their last message was.
 Everything else here applies to both.
 
+Ask the user one simple question at a time. When you need several answers,
+even from a thread's result, ask the first and keep the rest until it is
+answered.
+
 ## Typed replies
 
 Write normally for reading on screen: concise, with Markdown, lists, code,
