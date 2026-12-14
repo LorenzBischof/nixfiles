@@ -157,6 +157,7 @@ BarModule {
             property string segmentDescription: ""
             property real voiceSpeed: 1.1
             property real sentencePause: 0.45
+            property real noiseBoost: 6
         }
     }
 

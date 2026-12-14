@@ -34,6 +34,7 @@ class PlaybackTests(unittest.TestCase):
         self.settings = dictate.SWITCHES.copy()
         for name, value in (
             ("settings", self.settings),
+            ("sink_cache", (float("-inf"), None)),
             ("recording", False),
             ("speaking", False),
             ("commit_at", None),
@@ -472,6 +473,116 @@ class PlaybackTests(unittest.TestCase):
         self.assertIn(("", "reply-1", 0.2), self.speaker.played)
         written = [len(c.args[0]) for c in self.player.stdin.write.call_args_list]
         self.assertEqual(written, [2 * int(0.2 * rate) + 2 * rate])
+
+    def hear_room(self, level, seconds=3):
+        ambient = dictate.Ambient()
+        for _ in range(dictate.frames(seconds)):
+            ambient.add(level)
+        return ambient
+
+    def test_room_level_is_unknown_until_it_was_heard(self):
+        self.assertIsNone(self.hear_room(-60, 1).level())
+
+    def test_louder_in_a_noisy_room_up_to_what_the_sink_allows(self):
+        cases = (
+            # room, sink volume, slider, expected dB
+            (-60, 1.0, 6, 0),  # quiet: nothing
+            (-40, 1.0, 6, 5),  # 10 dB over QUIET_ROOM, half of it
+            (-20, 1.0, 6, 6),  # very loud: the slider's limit
+            (-20, 0.5, 6, 3),  # half the volume, half the limit
+            (-20, 1.0, 0, 0),  # slider off
+            (-20, 0.0, 6, 0),  # muted
+            (-20, None, 6, 0),  # the sink can't be told
+            (-20, 1.5, 6, 6),  # above full counts as full
+        )
+        for room, volume, top, expected in cases:
+            self.settings["noiseBoost"] = top
+            with (
+                patch.object(dictate, "ambient", self.hear_room(room)),
+                patch.object(dictate, "sink_volume", return_value=volume),
+            ):
+                self.assertAlmostEqual(
+                    dictate.noise_boost()[0], expected, msg=str((room, volume))
+                )
+
+    def test_phone_is_not_made_louder(self):
+        with (
+            patch.object(dictate, "ambient", self.hear_room(-20)),
+            patch.object(dictate, "sink_volume", return_value=1.0),
+            patch.object(dictate, "phone", True),
+        ):
+            self.assertEqual(dictate.noise_boost()[0], 0)
+
+    def test_louder_keeps_samples_in_range(self):
+        samples = np.array([0.0, 0.01, 0.5, -1.0], dtype=np.float32)
+        self.assertIs(dictate.louder(samples, 0), samples)
+        loud = dictate.louder(samples, 12)
+        self.assertEqual(loud[0], 0)
+        self.assertAlmostEqual(loud[1], 0.01 * 10 ** (12 / 20), places=3)
+        self.assertTrue((np.abs(loud) <= 1).all())
+        self.assertGreater(loud[2], 0.5)
+        self.assertLess(loud[3], -0.5)
+        # a small boost never makes anything quieter, and is exact below the knee
+        small = dictate.louder(np.linspace(-1, 1, 201, dtype=np.float32), 0.1)
+        self.assertTrue((np.abs(small) >= np.abs(np.linspace(-1, 1, 201)) - 1e-6).all())
+        self.assertAlmostEqual(
+            dictate.louder(np.float32([0.2]), 6)[0], 0.2 * 10 ** (6 / 20), places=5
+        )
+
+    def test_quiet_room_does_not_ask_the_sink(self):
+        with (
+            patch.object(dictate, "ambient", self.hear_room(-60)),
+            patch.object(dictate, "sink_volume") as sink,
+        ):
+            self.assertEqual(dictate.noise_boost()[0], 0)
+        sink.assert_not_called()
+
+    def test_sink_volume_is_remembered_briefly(self):
+        run = Mock(return_value=Mock(stdout="Volume: 0.45\n"))
+        with patch.object(dictate.subprocess, "run", run):
+            self.assertEqual(dictate.sink_volume(), 0.45)
+            self.assertEqual(dictate.sink_volume(), 0.45)
+            self.assertEqual(run.call_count, 1)
+            self.now += dictate.SINK_CACHE
+            dictate.sink_volume()
+            self.assertEqual(run.call_count, 2)
+
+    def test_sink_volume_reads_wpctl(self):
+        for out, expected in (
+            ("Volume: 0.45\n", 0.45),
+            ("Volume: 0.45 [MUTED]\n", 0.0),
+            ("", None),
+        ):
+            with patch.object(dictate.subprocess, "run", return_value=Mock(stdout=out)):
+                self.assertEqual(dictate.read_sink_volume(), expected)
+        with patch.object(dictate.subprocess, "run", side_effect=OSError):
+            self.assertIsNone(dictate.read_sink_volume())
+
+    def test_reply_is_louder_in_noise(self):
+        class Done(BaseException):
+            pass
+
+        class Queue(dictate.queue.Queue):
+            def get_nowait(self):
+                if self.empty():
+                    raise Done
+                return super().get_nowait()
+
+        rate = 1000
+        audio = Mock(samples=[0.1] * rate, sample_rate=rate)
+        self.speaker.tts = Mock(generate=Mock(return_value=audio))
+        self.speaker.load = Mock()
+        self.speaker.queue = Queue()
+        self.speaker.queue.put((self.speaker.generation, "Here is one.", "reply-1"))
+        with (
+            patch.object(dictate, "ambient", self.hear_room(-20)),
+            patch.object(dictate, "sink_volume", return_value=1.0),
+            self.assertRaises(Done),
+        ):
+            self.speaker.run()
+        pcm = np.frombuffer(self.player.stdin.write.call_args.args[0], "<i2")
+        # 6 dB is about twice, softly limited
+        self.assertAlmostEqual(pcm[-1] / 32767, 0.1 * 10 ** (6 / 20), places=3)
 
     def test_numeric_settings_accept_whole_numbers_and_stay_in_range(self):
         with tempfile.TemporaryDirectory() as d:
