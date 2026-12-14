@@ -523,6 +523,37 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(self.read("Done.", "reply-2", {"readAloud": False}), 0)
         self.assertEqual(self.player.stdin.write.call_count, 0)
 
+    def test_a_reply_not_begun_is_dropped_the_one_read_reads_on(self):
+        generation = self.speaker.generation
+        for sentence, reply in (
+            ("And more.", "reply-1"),
+            ("Later.", "reply-2"),
+            ("Repeated.", None),
+        ):
+            self.speaker.queue.put((generation, sentence, reply))
+        self.speaker.queue.put((generation - 1, "Stale.", "reply-1"))
+        self.speaker.making = ("Being made.", "reply-3")
+        self.assertTrue(self.speaker.drop_unheard())
+        self.assertNotEqual(self.speaker.generation, generation)  # drops reply-3
+        queued = []
+        while not self.speaker.queue.empty():
+            queued.append(self.speaker.queue.get_nowait())
+        self.assertEqual(
+            queued,
+            [
+                (self.speaker.generation, "And more.", "reply-1"),
+                (self.speaker.generation, "Repeated.", None),
+            ],
+        )
+
+    def test_nothing_unheard_leaves_the_reading_alone(self):
+        generation = self.speaker.generation
+        self.speaker.queue.put((generation, "And more.", "reply-1"))
+        self.speaker.making = ("Still more.", "reply-1")
+        self.assertFalse(self.speaker.drop_unheard())
+        self.assertEqual(self.speaker.generation, generation)
+        self.assertEqual(self.speaker.queue.qsize(), 1)
+
     def test_worker_passes_live_match_to_judge(self):
         seen = []
 
@@ -1549,6 +1580,43 @@ class PhoneLinkTests(unittest.TestCase):
             0,
             1,
         )
+
+
+class UnheardReplyTests(unittest.TestCase):
+    """A reply that waited while the user spoke on is dropped at their
+    next message, which says so for the coordinator to take it up."""
+
+    def send(self, thread, fresh=()):
+        voice = dictate.Voice.__new__(dictate.Voice)
+        voice.speaker = Mock(drop_unheard=Mock(return_value=True))
+        voice.t3 = Mock(call=Mock(return_value={"items": []}))
+        voice.lock = threading.Lock()
+        voice.thread, voice.fresh, voice.last = ("vps", "followed"), set(fresh), None
+        voice.sent = 0
+        voice.sent_event = threading.Event()
+        with patch.object(dictate, "phone", True), patch.object(dictate, "log"):
+            voice.send("Go on.\n\n" + dictate.SPOKEN, thread=thread)
+        sends = [c.args[1] for c in voice.t3.call.call_args_list]
+        return voice.speaker.drop_unheard.called, sends[-1]["message"]
+
+    def test_the_followed_thread_is_told(self):
+        self.assertEqual(
+            self.send(("vps", "followed")),
+            (
+                True,
+                "Go on.\n\n" + dictate.UNHEARD + "\n\n" + dictate.SPOKEN,
+            ),
+        )
+
+    def test_a_fresh_session_is_not_told(self):
+        dropped, message = self.send(("vps", "followed"), [("vps", "followed")])
+        self.assertTrue(dropped)
+        self.assertEqual(message, "Go on.\n\n" + dictate.SPOKEN)
+
+    def test_another_threads_reply_is_left_to_read(self):
+        dropped, message = self.send(("vps", "other"))
+        self.assertFalse(dropped)
+        self.assertEqual(message, "Go on.\n\n" + dictate.SPOKEN)
 
 
 class LinkedEnvironmentTests(unittest.TestCase):

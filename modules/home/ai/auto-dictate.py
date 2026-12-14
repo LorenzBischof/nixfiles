@@ -274,6 +274,9 @@ HEARD_WORDS = 12  # words of a cut-off reply quoted in the next message
 # says only that it came through T3's tools, as messages other threads send
 # do too. Only replies to a message with it are read aloud.
 SPOKEN = "[spoken]"
+# Put before SPOKEN when replies waited, unheard, while the user spoke on
+# and sent another message (Voice.send).
+UNHEARD = "[not read aloud: your last replies came while I was speaking]"
 # A segment that cut the reading off but turns out not to be the user
 # speaking to it (another voice, noise, or only this) lets the reading go on
 # from the sentence it cut, as LiveKit resumes a false interruption.
@@ -1801,6 +1804,27 @@ class Speaker:
             pass
         threading.Thread(target=player.wait, daemon=True).start()
 
+    def drop_unheard(self):
+        """Drop the replies not begun yet, keeping the rest of the one being
+        read; whether there were any."""
+        with self.lock:
+            begun = {reply for _, reply, _ in self.played} | {None}
+            current = []
+            while not self.queue.empty():
+                generation, sentence, reply = self.queue.get_nowait()
+                if generation == self.generation:
+                    current.append((sentence, reply))
+            kept = [(text, reply) for text, reply in current if reply in begun]
+            dropped = len(kept) < len(current)
+            if self.making is not None and self.making[1] not in begun:
+                self.generation += 1  # run() drops the one being made
+                dropped = True
+            for sentence, reply in kept:
+                self.queue.put((self.generation, sentence, reply))
+        if dropped:
+            log("  unheard replies dropped")
+        return dropped
+
     def close_if_played(self):
         """Close the player once everything written has had time to play;
         with the lock held."""
@@ -2001,7 +2025,8 @@ class Voice:
     Speech holds the reading after a voice profile match. If the segment
     turns out to be noise or a backchannel ("mhm"), the reading goes on
     from the sentence it cut; otherwise the message sent ends with what was
-    heard, [interrupted while hearing: "..."], and then SPOKEN. The notes go last
+    heard, [interrupted while hearing: "..."], or UNHEARD for replies
+    dropped unread, and then SPOKEN. The notes go last
     because T3 shows a message from its tools by its first line. Said alone, "stop" and "repeat
     that" act on the reading and send nothing."""
 
@@ -2138,6 +2163,16 @@ class Voice:
             )["items"]
             message = {**at(thread), "message": text, "mode": "auto"}
             key = thread if phone else title
+            # Read after the reply to this message, they would sound like
+            # part of it: the coordinator takes up what still matters.
+            if (
+                thread == self.thread
+                and self.speaker.drop_unheard()
+                and key not in self.fresh
+            ):
+                message["message"] = (
+                    text.removesuffix(SPOKEN) + UNHEARD + "\n\n" + SPOKEN
+                )
             if key in self.fresh:
                 message["freshContext"] = True
             elif (
