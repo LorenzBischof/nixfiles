@@ -19,6 +19,7 @@
     ./nixpkgs-age-monitor.nix
     ./private-egress.nix
     ./detect-reboot-required.nix
+    ./git-backup.nix
     ./detect-syncthing-conflicts
     ./keypress-activity
   ];
