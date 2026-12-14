@@ -417,6 +417,37 @@ class PlaybackTests(unittest.TestCase):
         silence = 2 * int(dictate.SENTENCE_PAUSE * rate)
         self.assertEqual(written, [silence + 2 * rate, 2 * rate, silence + 2 * rate])
 
+    def test_another_message_gets_a_long_pause_less_the_silence_before(self):
+        class Done(BaseException):
+            pass
+
+        class Queue(dictate.queue.Queue):
+            def get_nowait(self):
+                if self.empty():
+                    raise Done
+                return super().get_nowait()
+
+        audio = Mock(samples=[0.5] * 1000, sample_rate=1000)
+        self.speaker.tts = Mock(generate=Mock(return_value=audio))
+        self.speaker.load = Mock()
+        # The pause goes with reply-1: speech in it cuts reply-1 off, not
+        # reply-2, unheard.
+        for now, reply, pause in (
+            (2, "reply-2", [("", "reply-1", dictate.REPLY_PAUSE)]),  # in reply-1
+            (6, "reply-2", [("", "reply-1", dictate.REPLY_PAUSE - 1)]),  # 1 s after
+            # Its own next sentence: the second of silence was pause enough.
+            (6, "reply-1", []),
+        ):
+            with self.subTest(now=now, reply=reply):
+                self.now = now
+                self.speaker.started = 0
+                self.speaker.played = [("This is a reply.", "reply-1", 5)]
+                self.speaker.queue = Queue()
+                self.speaker.queue.put((self.speaker.generation, "Next.", reply))
+                with self.assertRaises(Done):
+                    self.speaker.run()
+                self.assertEqual(self.speaker.played[1:-1], pause)
+
     def test_speed_and_pause_follow_the_bar_settings(self):
         class Done(BaseException):
             pass
@@ -508,15 +539,18 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(self.speaker.played[-1], ("Done.", "reply-2", 1.0))
 
     def test_a_new_reply_does_not_follow_one_read_over_the_user(self):
-        self.now = 6  # reply-1 has played out
+        self.now = 8  # reply-1 has played out, and the pause after it
         self.assertEqual(self.read("Done.", "reply-2"), 0)
         self.player.stdin.close.assert_called_once()
         self.assertEqual(self.speaker.played[-1], ("Done.", "reply-2", 1.0))
 
     def test_a_reply_being_read_goes_on_over_speech(self):
-        self.now = 6  # run dry while its next sentence was made
         self.assertEqual(self.read("More.", "reply-1"), 1)
         self.player.stdin.close.assert_not_called()
+
+    def test_a_reply_run_dry_waits_for_speech_begun_in_the_silence(self):
+        self.now = 6  # its next sentence took a second longer to make
+        self.assertEqual(self.read("More.", "reply-1"), 0)
 
     def test_reading_switched_off_drops_the_waiting_sentence(self):
         self.speaker.player = None

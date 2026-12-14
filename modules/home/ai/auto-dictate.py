@@ -314,6 +314,10 @@ BLUETOOTH_LEAD = 0.5
 # phrases closed the gap in comprehension between synthetic and natural speech
 # (Edinburgh, Speech Prosody 2016).
 SENTENCE_PAUSE = 0.45
+# Silence before a message that follows another, so it doesn't sound like
+# more of it; a reading stays open this long (close_if_played) for one that
+# comes in that time.
+REPLY_PAUSE = 2
 
 NODE_NAME = "auto-dictate"
 # The phone link's virtual devices (phone-link.nix): the call's audio as a
@@ -1829,7 +1833,7 @@ class Speaker:
         """Close the player once everything written has had time to play;
         with the lock held."""
         if self.player is not None:
-            if time.monotonic() - self.started > self.length() + 0.3:
+            if time.monotonic() - self.started > self.length() + REPLY_PAUSE:
                 self.close()
 
     def waits(self, generation, reply):
@@ -1839,7 +1843,7 @@ class Speaker:
         with self.lock:
             if generation != self.generation or not user_speaking():
                 return False
-            if self.player is not None and self.played[-1][1] == reply:
+            if self.position() is not None and self.played[-1][1] == reply:
                 return False
             self.close_if_played()
             return True
@@ -1981,17 +1985,23 @@ class Speaker:
                         self.played.append(("", reply, lead))
                         pcm = bytes(2 * int(lead * audio.sample_rate)) + pcm
                     set_speaking(True)
-                elif time.monotonic() - self.started > self.length():
-                    # The player ran dry in between: time from now on.
-                    self.ducking.set_target(None)
-                    self.started = time.monotonic() - self.length()
-                elif self.played[-1][0].endswith((".", "!", "?")):
-                    # Not after a clause of a split first sentence, nor
-                    # when the player ran dry, which paused already.
-                    gap = settings["sentencePause"]
-                    self.played.append(("", reply, gap))
-                    pause = bytes(2 * int(gap * audio.sample_rate))
-                    pcm = pause + pcm
+                else:
+                    if self.played[-1][1] != reply:
+                        gap = REPLY_PAUSE
+                    elif self.played[-1][0].endswith((".", "!", "?")):
+                        gap = settings["sentencePause"]
+                    else:  # after a clause of a split first sentence
+                        gap = 0
+                    dry = time.monotonic() - self.started - self.length()
+                    if dry > 0:
+                        # The player ran dry in between, which paused
+                        # already: time from now on.
+                        self.ducking.set_target(None)
+                        self.started += dry
+                        gap -= dry
+                    if gap > 0:  # heard as the end of the one before
+                        self.played.append(("", self.played[-1][1], gap))
+                        pcm = bytes(2 * int(gap * audio.sample_rate)) + pcm
                 self.played.append((sentence, reply, seconds))
                 player = self.player
             try:
