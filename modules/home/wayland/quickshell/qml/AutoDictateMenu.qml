@@ -20,11 +20,12 @@ Column {
     // Whether the phone is in a call.
     required property bool phoneConnected
 
-    // What the two voice sliders are when never moved: auto-dictate's PACE and
-    // SENTENCE_PAUSE, and AutoDictate.qml's adapter.
+    // What the three voice sliders are when never moved: auto-dictate's PACE,
+    // SENTENCE_PAUSE and NOISE_BOOST, and AutoDictate.qml's adapter.
     readonly property real defaultSpeed: 1.1
     readonly property real defaultPause: 0.45
-    readonly property bool voiceIsDefault: Math.abs(root.settings.voiceSpeed - root.defaultSpeed) < 0.001 && Math.abs(root.settings.sentencePause - root.defaultPause) < 0.001
+    readonly property real defaultBoost: 6
+    readonly property bool voiceIsDefault: Math.abs(root.settings.voiceSpeed - root.defaultSpeed) < 0.001 && Math.abs(root.settings.sentencePause - root.defaultPause) < 0.001 && Math.abs(root.settings.noiseBoost - root.defaultBoost) < 0.001
 
     signal toggleDictation
     signal togglePhoneLink
@@ -205,7 +206,25 @@ Column {
         onMoved: value => root.settings.sentencePause = value
     }
 
-    // Shown once either slider has moved off its default.
+    // The most replies and chimes are made louder in a noisy room, in dB
+    // (auto-dictate's noiseBoost, 0 to 12); less while the sink's volume is
+    // low. At 0 they are left as they are.
+    MenuSlider {
+        width: parent.width
+        visible: Config.autoDictateVoice
+
+        icon: "󰕾"
+        from: 0
+        to: 12
+        stepSize: 1
+        value: root.settings.noiseBoost
+        valueText: root.settings.noiseBoost === 0 ? "off" : `+${root.settings.noiseBoost.toFixed(0)} dB`
+        valueWidth: Config.menuValueWidth * 5 / 4
+
+        onMoved: value => root.settings.noiseBoost = value
+    }
+
+    // Shown once any of the three sliders has moved off its default.
     MenuRow {
         width: parent.width
         visible: Config.autoDictateVoice && !root.voiceIsDefault
@@ -216,6 +235,7 @@ Column {
         onClicked: {
             root.settings.voiceSpeed = root.defaultSpeed;
             root.settings.sentencePause = root.defaultPause;
+            root.settings.noiseBoost = root.defaultBoost;
         }
     }
 

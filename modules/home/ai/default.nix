@@ -149,6 +149,7 @@ let
         fastWtype
         pkgs.sway # swaymsg, to tell whether focus moved between segments
         pkgs.systemd # stop the local dictation request when unplugged
+        pkgs.wireplumber # wpctl, for the sink's volume that limits how loud noise makes replies
       ])
       "--add-flags"
       "${pkgs.python3Packages.silero-vad.src}/src/silero_vad/data/silero_vad.onnx"

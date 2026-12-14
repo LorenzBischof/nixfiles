@@ -318,6 +318,25 @@ SENTENCE_PAUSE = 0.45
 # more of it; a reading stays open this long (close_if_played) for one that
 # comes in that time.
 REPLY_PAUSE = 2
+# Replies and cues are made louder in a noisy room, by up to the bar's
+# slider (noiseBoost, its default NOISE_BOOST dB) and no more than the
+# volume the user keeps: at 30% of the sink's volume, 30% of the slider. How
+# loud the room is comes from the microphone level while idle:
+# AMBIENT_PERCENTILE of the last AMBIENT_WINDOW's frames of it, which a cough
+# or a quiet moment doesn't move. It assumes what plays doesn't reach the
+# microphone, as with a headset: from loudspeakers it would count as noise.
+# From QUIET_ROOM dBFS up, each dB of noise adds NOISE_SLOPE dB.
+# QUIET_ROOM and NOISE_SLOPE are guesses (2026-12-14), not yet measured on the
+# user's microphone: the log shows the room's level beside each boost, to
+# tune them by.
+NOISE_BOOST = 6.0
+AMBIENT_WINDOW = frames(10)
+AMBIENT_MIN = frames(2)  # less than this heard and the room is not known
+AMBIENT_PERCENTILE = 20
+QUIET_ROOM = -50
+NOISE_SLOPE = 0.5
+LIMIT_KNEE = 0.5  # samples this loud, after the boost, are left as they are
+SINK_CACHE = 2.0  # seconds the sink's volume is remembered for
 
 NODE_NAME = "auto-dictate"
 # The phone link's virtual devices (phone-link.nix): the call's audio as a
@@ -390,12 +409,14 @@ SWITCHES = {
     "segmentDescription": "",
     "voiceSpeed": PACE,
     "sentencePause": SENTENCE_PAUSE,
+    "noiseBoost": NOISE_BOOST,
 }
 # The numeric settings' limits, as the bar's sliders have them
 # (AutoDictateMenu.qml); a value outside them in the file is brought inside.
 LIMITS = {
     "voiceSpeed": (0.7, 1.5),
     "sentencePause": (0.0, 1.0),
+    "noiseBoost": (0.0, 12.0),
 }
 # The switches as the phone link has them, whatever the bar says: nobody
 # watches the laptop's screen.
@@ -505,6 +526,103 @@ def set_speaking(on):
         speaking = on
     if state is not None:  # not before the microphone is open
         emit()
+
+
+class Ambient:
+    """How loud the room is, in dBFS: the AMBIENT_PERCENTILE of the last
+    AMBIENT_WINDOW frames of microphone level heard while idle, which may be
+    older than that when much of the time since was dictation."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.levels = collections.deque(maxlen=AMBIENT_WINDOW)
+
+    def add(self, level):
+        with self.lock:
+            self.levels.append(level)
+
+    def clear(self):
+        with self.lock:
+            self.levels.clear()
+
+    def level(self):
+        """The room's level, or None before enough of it was heard."""
+        with self.lock:
+            if len(self.levels) < AMBIENT_MIN:
+                return None
+            return float(np.percentile(self.levels, AMBIENT_PERCENTILE))
+
+
+ambient = Ambient()
+
+
+sink_cache = (float("-inf"), None)  # when it was read, and what it was
+sink_lock = threading.Lock()
+
+
+def sink_volume():
+    """The default sink's volume as the user sets it, 1.0 being full; 0 when
+    muted, None if it can't be told. Remembered for SINK_CACHE: it is asked
+    before every sentence and chime, and the send waits on the chime."""
+    global sink_cache
+    with sink_lock:  # one reads it, the rest take what it found
+        now = time.monotonic()
+        if now - sink_cache[0] < SINK_CACHE:
+            return sink_cache[1]
+        volume = read_sink_volume()
+        sink_cache = (now, volume)
+        return volume
+
+
+def read_sink_volume():
+    try:
+        out = subprocess.run(
+            ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
+            capture_output=True,
+            text=True,
+            timeout=0.5,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.match(r"Volume: (\d+(?:\.\d+)?)", out)
+    if not m:
+        return None
+    return 0.0 if "[MUTED]" in out else float(m[1])
+
+
+def noise_boost():
+    """(dB to play louder by, the room's level or None). Nothing on the
+    phone, where the call is heard, not the room, when the slider is at 0, or
+    when the sink's volume can't be told or is muted."""
+    top = settings["noiseBoost"]
+    room = ambient.level()
+    if phone or top <= 0 or room is None:
+        return 0.0, room
+    want = (room - QUIET_ROOM) * NOISE_SLOPE
+    if want <= 0:  # a quiet room: the sink isn't asked
+        return 0.0, room
+    volume = sink_volume()
+    if not volume:
+        return 0.0, room
+    return min(want, top * min(volume, 1.0)), room
+
+
+def louder(samples, db):
+    """Samples (floats, -1 to 1) raised by db. Above LIMIT_KNEE they are
+    squeezed softly toward full scale rather than clipped, which also makes
+    speech carry better over noise; below it they are only raised. No sample
+    ends up quieter than it was."""
+    if db <= 0:
+        return samples
+    x = samples * np.float32(10 ** (db / 20))
+    over = np.maximum(np.abs(x) - LIMIT_KNEE, 0)
+    squeezed = LIMIT_KNEE + (1 - LIMIT_KNEE) * np.tanh(over / (1 - LIMIT_KNEE))
+    boosted = np.where(over > 0, np.sign(x) * squeezed, x)
+    # Never below what was there: near full scale a small boost would
+    # otherwise squeeze the peaks under their own level.
+    return np.where(np.abs(boosted) > np.abs(samples), boosted, samples).astype(
+        np.float32
+    )
 
 
 class VoiceProbe:
@@ -1799,7 +1917,10 @@ class Speaker:
         t = np.arange(int(rate * 0.07)) / rate
         fade = np.minimum(1, np.minimum(t, t[::-1]) / 0.01)
         notes = [np.sin(2 * np.pi * f * t) * fade * 0.15 for f in notes]
-        pcm = np.concatenate([np.zeros(int(rate * lead_seconds())), *notes])
+        pcm = louder(
+            np.concatenate([np.zeros(int(rate * lead_seconds())), *notes]),
+            noise_boost()[0],
+        )
         player = self.start_player(rate)
         try:
             player.stdin.write((pcm * 32767).astype("<i2").tobytes())
@@ -1947,6 +2068,9 @@ class Speaker:
             if take is None:  # dropped by stop() or hold(), or reading is off
                 continue
             generation, sentence, reply = take
+            # Asked before the wait below, which ends when it is the reply's
+            # turn: the lookup may take a moment, and must not follow that.
+            boost, room = noise_boost()
             try:
                 if self.tts is None:
                     self.load()
@@ -1964,13 +2088,15 @@ class Speaker:
                     self.stop()  # drops this sentence too
                 time.sleep(0.05)
             samples = np.clip(np.asarray(audio.samples, dtype=np.float32), -1, 1)
-            pcm = (samples * 32767).astype("<i2").tobytes()
             seconds = len(samples) / audio.sample_rate
+            samples = louder(samples, boost)
+            pcm = (samples * 32767).astype("<i2").tobytes()
             with self.lock:
                 self.making = None
                 if generation != self.generation:
                     continue
-                log(f"  speak: {sentence!r}")
+                note = f" +{boost:.1f} dB, room {room:.0f} dBFS" if boost > 0 else ""
+                log(f"  speak: {sentence!r}{note}")
                 if args.dry_run:
                     continue
                 if self.player is None:
@@ -3232,6 +3358,7 @@ class Segmenter:
         global commit_at
         rms = np.sqrt(np.mean((frame / np.float32(32768)) ** 2))
         level = 20 * np.log10(max(rms, 1e-5))
+        ambient.add(level)
         self.floor = level if self.floor is None else min(level, self.floor + 0.05)
         self.history.append(frame)
         if level < self.floor + GATE:
@@ -3417,6 +3544,7 @@ if __name__ == "__main__":
                 segmenter.reset()
                 segmenter.recent.clear()
                 segmenter.floor = None
+                ambient.clear()
                 commit_at = None
                 with commits_lock:
                     commits_queued += 1
