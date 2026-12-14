@@ -1267,7 +1267,12 @@ class ReplyReadingTests(unittest.TestCase):
     def read(self, run_status, active_run=None, spoken=True, send=False, **thread):
         voice = dictate.Voice.__new__(dictate.Voice)
         voice.lock = threading.Lock()
-        voice.thread, voice.after, voice.sent, voice.aloud = "thread", -1, 1, True
+        voice.thread, voice.after, voice.sent, voice.aloud = (
+            (None, "thread"),
+            -1,
+            1,
+            True,
+        )
         voice.spoken, voice.reply = set(), ""
         voice.speaker = Mock()
         voice.sent_event = Mock()
@@ -1378,7 +1383,12 @@ class PhoneLinkTests(unittest.TestCase):
         voice.fresh = set()
         voice.threads = Mock(
             return_value=[
-                {"threadId": "old", "title": "Coordinator", "updatedAt": "1"},
+                {
+                    "threadId": "old",
+                    "environmentId": None,
+                    "title": "Coordinator",
+                    "updatedAt": "1",
+                },
             ]
         )
         utterance = dictate.Utterance()
@@ -1392,12 +1402,116 @@ class PhoneLinkTests(unittest.TestCase):
             utterance.add(np.zeros(dictate.FRAME), "Check the logs.", 0, 1)
             voice.threads.assert_not_called()
             voice.threads.return_value += [
-                {"threadId": "new", "title": "Coordinator", "updatedAt": "2"},
-                {"threadId": "child", "parentThreadId": "new", "updatedAt": "3"},
+                {
+                    "threadId": "new",
+                    "environmentId": "vps",
+                    "title": "Coordinator",
+                    "updatedAt": "2",
+                },
+                {
+                    "threadId": "child",
+                    "environmentId": "vps",
+                    "parentThreadId": "new",
+                    "updatedAt": "3",
+                },
             ]
             utterance.commit()
         voice.send.assert_called_once_with(
-            "Check the logs.\n\n" + dictate.SPOKEN, "Coordinator", "new", 0, 1
+            "Check the logs.\n\n" + dictate.SPOKEN,
+            "Coordinator",
+            ("vps", "new"),
+            0,
+            1,
+        )
+
+
+class LinkedEnvironmentTests(unittest.TestCase):
+    """A coordinator thread on a linked machine (the vps) shows in the same
+    T3 window, but T3's tools find it only given that machine's id."""
+
+    def voice(self, linked_status="reachable"):
+        voice = dictate.Voice.__new__(dictate.Voice)
+        voice.project = "coordinator"
+        calls = []
+
+        def call(tool, arguments):
+            calls.append((tool, arguments))
+            env = arguments.get("environmentId")
+            if tool == "t3_environment_links":
+                return {"links": [{"environmentId": "vps", "status": linked_status}]}
+            if tool == "t3_project_list":
+                return {
+                    "projects": [
+                        {"id": f"{env}-project", "title": "coordinator"},
+                        {"id": f"{env}-other", "title": "nixfiles"},
+                    ]
+                }
+            if tool == "t3_thread_list":
+                title = "On the vps" if env else "Here"
+                return {
+                    "threads": [
+                        {"threadId": f"{env}-thread", "title": title, "updatedAt": "1"}
+                    ]
+                }
+            raise AssertionError(tool)
+
+        voice.t3 = Mock()
+        voice.t3.call.side_effect = call
+        return voice, calls
+
+    def test_finds_a_thread_on_the_vps(self):
+        voice, calls = self.voice()
+        with patch.object(dictate, "phone", False):
+            self.assertEqual(voice.find("On the vps"), ("vps", "vps-thread"))
+            self.assertEqual(voice.find("Here"), (None, "None-thread"))
+        self.assertIn(
+            (
+                "t3_thread_list",
+                {"environmentId": "vps", "projectId": "vps-project", "limit": 50},
+            ),
+            calls,
+        )
+
+    def test_skips_an_unreachable_machine(self):
+        voice, calls = self.voice("unreachable")
+        with patch.object(dictate, "phone", False):
+            self.assertIsNone(voice.find("On the vps"))
+        self.assertFalse(any(a.get("environmentId") for _, a in calls))
+
+    def test_refuses_a_title_on_two_machines(self):
+        voice, _ = self.voice()
+        threads = voice.threads
+        voice.threads = lambda: [{**t, "title": "Coordinator"} for t in threads()]
+        with patch.object(dictate, "phone", False):
+            with self.assertRaisesRegex(dictate.T3Error, "several machines"):
+                voice.find("Coordinator")
+
+    def test_phone_refuses_a_partial_lookup(self):
+        voice, _ = self.voice()
+        call = voice.t3.call.side_effect
+
+        def failing(tool, arguments):
+            if tool == "t3_thread_list" and arguments.get("environmentId"):
+                raise dictate.T3Error("timed out")
+            return call(tool, arguments)
+
+        voice.t3.call.side_effect = failing
+        voice.speaker = Mock()
+        with (
+            patch.object(dictate, "phone", True),
+            patch.object(dictate, "notify_segment"),
+            patch.object(dictate, "log"),
+        ):
+            voice.complained = None
+            self.assertIsNone(voice.phone_thread())
+            self.assertIn("did not answer", voice.complained)
+            # Finding by title still works with what answered.
+            self.assertEqual(voice.find("Here"), (None, "None-thread"))
+
+    def test_locates_a_thread_by_its_environment(self):
+        self.assertEqual(dictate.at((None, "t")), {"threadId": "t"})
+        self.assertEqual(
+            dictate.at(("vps", "t")), {"threadId": "t", "environmentId": "vps"}
         )
 
 
