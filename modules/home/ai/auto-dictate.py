@@ -2014,12 +2014,9 @@ class Voice:
     While a T3 window, focused or not, shows a coordinator thread (its
     title is "project / thread title"), the user's English is sent to that
     thread through T3's MCP endpoint, an utterance at a time, and each of
-    its turns' reply is read aloud once the turn completes, until another
-    thread is talked to or the user types to this one: replies to a typed
-    message stay silent. The reply is a turn's last assistant message; the
-    ones before it are progress notes ("I'll check the logs") that T3
-    collapses under the reply, so they stay on screen only. A chime
-    says a message is going.
+    its messages is read aloud once finished, until another thread is
+    talked to or the user types to this one: replies to a typed message
+    stay silent. A chime says a message is going.
     A message within RESTART of the last one to the thread restarts its turn.
 
     Speech holds the reading after a voice profile match. If the segment
@@ -2163,16 +2160,6 @@ class Voice:
             )["items"]
             message = {**at(thread), "message": text, "mode": "auto"}
             key = thread if phone else title
-            # Read after the reply to this message, they would sound like
-            # part of it: the coordinator takes up what still matters.
-            if (
-                thread == self.thread
-                and self.speaker.drop_unheard()
-                and key not in self.fresh
-            ):
-                message["message"] = (
-                    text.removesuffix(SPOKEN) + UNHEARD + "\n\n" + SPOKEN
-                )
             if key in self.fresh:
                 message["freshContext"] = True
             elif (
@@ -2186,6 +2173,18 @@ class Voice:
                 message["mode"] = "restart"
                 log(
                     f"  voice: restart, after {(start - self.last[1]) * FRAME / RATE:.1f}s"
+                )
+            # Read after the reply to this message, they would sound like
+            # part of it: the coordinator takes up what still matters. What
+            # a restarted turn said goes with it.
+            if (
+                thread == self.thread
+                and self.speaker.drop_unheard()
+                and message["mode"] == "auto"
+                and key not in self.fresh
+            ):
+                message["message"] = (
+                    text.removesuffix(SPOKEN) + UNHEARD + "\n\n" + SPOKEN
                 )
             try:
                 self.t3.call("t3_thread_send", message)
@@ -2280,7 +2279,7 @@ class Voice:
         return threads
 
     def read(self):
-        """Read each finished turn's reply in the followed thread aloud."""
+        """Read each finished message in the followed thread aloud."""
         while True:
             with self.lock:
                 thread, after, sent, aloud = (
@@ -2325,38 +2324,22 @@ class Voice:
             with self.lock:
                 if self.thread == thread and self.sent == sent:
                     self.running, self.working = running, working
-            # A turn's reply is its last assistant message, known only once
-            # the turn is over: until then each message may yet be followed
-            # by a tool call, which makes it a progress note. A turn that
-            # didn't complete (restarted by a later message, or failed) is
-            # read not at all. T3 marks neither kind on the message itself.
-            runs = {run["runId"]: run["status"] for run in result.get("recentRuns", [])}
-            active = info.get("activeRunId")
-            replies = {
-                item.get("runId"): item["itemId"]
-                for item in items
-                if item["type"] == "assistant_message"
-            }
-            # Dealt with: the messages up to the first of a turn still under
-            # way. Their positions are the activity's, so they skip numbers.
-            # A user message without SPOKEN was typed (or sent by another
-            # thread): what follows it stays silent until the next spoken one.
+            # Dealt with: the messages up to the first still streaming. Their
+            # positions are the activity's, so they skip numbers. A user
+            # message without SPOKEN was typed (or sent by another thread):
+            # what follows it stays silent until the next spoken one. One
+            # cut off (its turn stopped, failed or restarted) is not read.
             done, done_aloud, settled = after, aloud, True
             for item in items:
-                run = item.get("runId")
-                over = run is None or run != active
                 if item["type"] == "user_message":
                     aloud = item["text"].rstrip().endswith(SPOKEN)
                 elif (
                     item["type"] == "assistant_message"
                     and aloud
-                    and over
-                    and item["status"] != "running"
-                    and replies[run] == item["itemId"]
-                    and runs.get(run, "completed") == "completed"
+                    and item["status"] == "completed"
                 ):
                     self.speak(thread, sent, item)
-                settled = settled and over and item["status"] != "running"
+                settled = settled and item["status"] != "running"
                 if settled:
                     done, done_aloud = item["position"], aloud
             # A read begun before the last send may predate its turn.
@@ -2371,7 +2354,7 @@ class Voice:
             self.sent_event.clear()
 
     def speak(self, thread, sent, item):
-        """Queue a finished reply, unless it was queued already."""
+        """Queue a finished message, unless it was queued already."""
         text = speakable(item["text"])
         with self.lock:
             if self.thread != thread or self.sent != sent:

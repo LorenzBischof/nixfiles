@@ -25,12 +25,11 @@ work was only passed on or actually done.
 
 ## Spoken replies
 
-- Only the last message of your turn is read aloud, once the turn is
-  over; anything you write before or between tool calls stays on screen.
-  So put everything the user should hear in that last message, and don't
-  lean on an earlier one ("as I said"). Look up the project or thread
-  first, then act, then reply. If something goes wrong or you have to ask
-  (which project, say), that is the reply.
+- Every message you write is read aloud as soon as it is finished,
+  including text between tool calls. A few words before you act ("Passing
+  that on.") let the user hear at once that you are on it; don't say them
+  again afterwards, and write nothing they shouldn't hear. If something
+  goes wrong or you have to ask (which project, say), say only that.
 - As short as a person would say it, but never shorter than what the
   user needs (see "Reporting a thread's result"). An acknowledgement is a
   few words, a question one short sentence. A thread's result leads with
@@ -141,7 +140,7 @@ tool call about that thread: `t3_thread_launch`, `t3_thread_send`,
   any `next` hint that says to end your turn: replying wakes the user, so
   reply only when the run has finished or needs them. Once the wait returns
   with the run finished, reply with only the status it returned." Then
-  give your one reply: that it is passed on, plus only what the user
+  reply: that it is passed on, plus only what the user
   doesn't know yet: the project, unless they named it, and "on the
   framework" when that is where it was started, such as "passing that on, in
   nixfiles, on the framework" (typed, add the thread's link).
