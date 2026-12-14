@@ -382,20 +382,40 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(len(judged), 2)
         self.player.kill.assert_not_called()
 
-    def test_pace_command_restarts_sentence_without_profile(self):
-        self.settings["voiceProfile"] = False
-        voice = dictate.Voice.__new__(dictate.Voice)
-        voice.speaker = self.speaker
-        pace = Path(self.id()).with_suffix(".pace")
-        self.addCleanup(pace.unlink, missing_ok=True)
-        self.speaker.pace = 1.0
-        with patch.object(dictate, "PACE_FILE", pace):
-            self.assertTrue(voice.playback("slower"))
-        self.player.kill.assert_called_once()
+    def test_sentences_get_a_pause_between_them_clauses_do_not(self):
+        class Done(BaseException):
+            pass
+
+        class Queue(dictate.queue.Queue):
+            def get_nowait(self):
+                if self.empty():
+                    raise Done
+                return super().get_nowait()
+
+        rate = 1000
+        audio = Mock(samples=[0.5] * rate, sample_rate=rate)
+        self.speaker.tts = Mock(generate=Mock(return_value=audio))
+        self.speaker.load = Mock()
+        self.speaker.queue = Queue()
+        for part in ("Here is one,", "and its clause.", "Next."):
+            self.speaker.queue.put((self.speaker.generation, part, "reply-1"))
+        with self.assertRaises(Done):
+            self.speaker.run()
+        pause = ("", "reply-1", dictate.SENTENCE_PAUSE)
         self.assertEqual(
-            self.speaker.queue.get_nowait()[1:], ("This is a reply.", "reply-1")
+            self.speaker.played,
+            [
+                ("This is a reply.", "reply-1", 5),
+                pause,
+                ("Here is one,", "reply-1", 1.0),
+                ("and its clause.", "reply-1", 1.0),
+                pause,
+                ("Next.", "reply-1", 1.0),
+            ],
         )
-        self.assertIsNone(self.speaker.held)
+        written = [len(c.args[0]) for c in self.player.stdin.write.call_args_list]
+        silence = 2 * int(dictate.SENTENCE_PAUSE * rate)
+        self.assertEqual(written, [silence + 2 * rate, 2 * rate, silence + 2 * rate])
 
     def test_worker_passes_live_match_to_judge(self):
         seen = []
