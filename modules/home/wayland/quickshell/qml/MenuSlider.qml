@@ -11,6 +11,13 @@ Item {
     property color iconColor: Config.popupText
     property real value: 0
     property bool dimmed: false
+    // The slider's range, and the step its value snaps to (0: continuous).
+    property real from: 0
+    property real to: 1
+    property real stepSize: 0
+    // The value as shown at the right, and the width reserved for it.
+    property string valueText: `${Math.round(root.value * 100)}%`
+    property real valueWidth: Config.menuValueWidth
 
     // The filled groove and the handle, one step brighter while the slider is
     // under the pointer: enough to say it is grabbable, not enough to read as a
@@ -58,9 +65,9 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: Config.menuPadding
         anchors.verticalCenter: parent.verticalCenter
-        width: Config.menuValueWidth
+        width: root.valueWidth
         horizontalAlignment: Text.AlignRight
-        text: `${Math.round(root.value * 100)}%`
+        text: root.valueText
         color: Config.popupTextDim
     }
 
@@ -73,8 +80,10 @@ Item {
         anchors.rightMargin: Config.menuSpacing
         anchors.verticalCenter: parent.verticalCenter
 
-        from: 0
-        to: 1
+        from: root.from
+        to: root.to
+        stepSize: root.stepSize
+        snapMode: Slider.SnapAlways
         hoverEnabled: true
 
         onMoved: root.moved(slider.value)

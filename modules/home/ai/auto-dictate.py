@@ -293,9 +293,9 @@ REPEAT = re.compile(
     re.IGNORECASE,
 )
 PLAYBACK = (STOP_READING, REPEAT)
-# Kokoro's speed. 1.21 read too fast (2026-12-14). Its length doesn't scale
-# with 1/speed: on a 39-word reply 1.21, 1.1, 1.05 and 1.0 made 207, 193, 188
-# and 182 words a minute.
+# Kokoro's default speed; the bar's slider sets it (voiceSpeed). 1.21 read too
+# fast (2026-12-14). Its length doesn't scale with 1/speed: on a 39-word reply
+# 1.21, 1.1, 1.05 and 1.0 made 207, 193, 188 and 182 words a minute.
 PACE = 1.1
 # Other apps' streams lowered right now, to restore after a crash.
 DUCKED_FILE = (
@@ -305,10 +305,11 @@ DUCKED_FILE = (
 # Silence played first to a Bluetooth sink, which wakes from suspend only
 # once audio comes and so lost a reply's first words (2026-12-10).
 BLUETOOTH_LEAD = 0.5
-# Silence between two sentences of a reply. Each sentence is made on its own,
-# and Kokoro leaves only about 0.13 s around one (2026-12-14), so they ran
-# together. Pauses between phrases closed the gap in comprehension between
-# synthetic and natural speech (Edinburgh, Speech Prosody 2016).
+# Default silence between two sentences of a reply; the bar's slider sets it
+# (sentencePause). Each sentence is made on its own, and Kokoro leaves only
+# about 0.13 s around one (2026-12-14), so they ran together. Pauses between
+# phrases closed the gap in comprehension between synthetic and natural speech
+# (Edinburgh, Speech Prosody 2016).
 SENTENCE_PAUSE = 0.45
 
 NODE_NAME = "auto-dictate"
@@ -380,6 +381,14 @@ SWITCHES = {
     "voiceProfile": True,
     "keepSegments": False,
     "segmentDescription": "",
+    "voiceSpeed": PACE,
+    "sentencePause": SENTENCE_PAUSE,
+}
+# The numeric settings' limits, as the bar's sliders have them
+# (AutoDictateMenu.qml); a value outside them in the file is brought inside.
+LIMITS = {
+    "voiceSpeed": (0.7, 1.5),
+    "sentencePause": (0.0, 1.0),
 }
 # The switches as the phone link has them, whatever the bar says: nobody
 # watches the laptop's screen.
@@ -421,6 +430,18 @@ class Settings:
             except (OSError, ValueError) as e:
                 log(f"settings unreadable, keeping the last: {e}")
             value = self.values.get(key, default)
+        if isinstance(default, float):
+            # JSON writes 1.0 as 1.
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return default
+            try:
+                value = float(value)  # too big a whole number overflows
+            except OverflowError:
+                return default
+            if not math.isfinite(value):
+                return default
+            low, high = LIMITS[key]
+            return min(max(value, low), high)
         return value if type(value) is type(default) else default
 
 
@@ -1830,7 +1851,7 @@ class Speaker:
         # sentence's run through the model (2026-12-10).
         try:
             self.load()
-            self.tts.generate("Hi.", sid=VOICE_ID, speed=PACE)
+            self.tts.generate("Hi.", sid=VOICE_ID, speed=settings["voiceSpeed"])
         except Exception as e:
             log(f"speech failed to load: {e}")
             self.tts = None
@@ -1882,7 +1903,9 @@ class Speaker:
             try:
                 if self.tts is None:
                     self.load()
-                audio = self.tts.generate(sentence, sid=VOICE_ID, speed=PACE)
+                audio = self.tts.generate(
+                    sentence, sid=VOICE_ID, speed=settings["voiceSpeed"]
+                )
             except Exception as e:
                 log(f"speech failed: {e}")
                 with self.lock:
@@ -1917,8 +1940,9 @@ class Speaker:
                 elif self.played[-1][0].endswith((".", "!", "?")):
                     # Not after a clause of a split first sentence, nor
                     # when the player ran dry, which paused already.
-                    self.played.append(("", reply, SENTENCE_PAUSE))
-                    pause = bytes(2 * int(SENTENCE_PAUSE * audio.sample_rate))
+                    gap = settings["sentencePause"]
+                    self.played.append(("", reply, gap))
+                    pause = bytes(2 * int(gap * audio.sample_rate))
                     pcm = pause + pcm
                 self.played.append((sentence, reply, seconds))
                 player = self.player

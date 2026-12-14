@@ -417,6 +417,46 @@ class PlaybackTests(unittest.TestCase):
         silence = 2 * int(dictate.SENTENCE_PAUSE * rate)
         self.assertEqual(written, [silence + 2 * rate, 2 * rate, silence + 2 * rate])
 
+    def test_speed_and_pause_follow_the_bar_settings(self):
+        class Done(BaseException):
+            pass
+
+        class Queue(dictate.queue.Queue):
+            def get_nowait(self):
+                if self.empty():
+                    raise Done
+                return super().get_nowait()
+
+        rate = 1000
+        audio = Mock(samples=[0.5] * rate, sample_rate=rate)
+        generate = Mock(return_value=audio)
+        self.speaker.tts = Mock(generate=generate)
+        self.speaker.load = Mock()
+        self.speaker.queue = Queue()
+        self.speaker.queue.put((self.speaker.generation, "Here is one.", "reply-1"))
+        settings = {**dictate.SWITCHES, "voiceSpeed": 1.3, "sentencePause": 0.2}
+        with patch.object(dictate, "settings", settings), self.assertRaises(Done):
+            self.speaker.run()
+        self.assertEqual(generate.call_args.kwargs["speed"], 1.3)
+        self.assertIn(("", "reply-1", 0.2), self.speaker.played)
+        written = [len(c.args[0]) for c in self.player.stdin.write.call_args_list]
+        self.assertEqual(written, [2 * int(0.2 * rate) + 2 * rate])
+
+    def test_numeric_settings_accept_whole_numbers_and_stay_in_range(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "settings.json"
+            for written, speed, pause in (
+                ({"voiceSpeed": 1, "sentencePause": 0}, 1.0, 0.0),
+                ({"voiceSpeed": 9, "sentencePause": -3}, 1.5, 0.0),
+                ({"voiceSpeed": 10**400, "sentencePause": -(10**400)}, 1.1, 0.45),
+                ({"voiceSpeed": "fast", "sentencePause": True}, 1.1, 0.45),
+                ({}, 1.1, 0.45),
+            ):
+                path.write_text(json.dumps(written))
+                reader = dictate.Settings(str(path))
+                self.assertEqual(reader["voiceSpeed"], speed)
+                self.assertEqual(reader["sentencePause"], pause)
+
     def test_worker_passes_live_match_to_judge(self):
         seen = []
 
