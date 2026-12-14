@@ -16,7 +16,9 @@ Everything else here applies to both.
 
 Ask the user one simple question at a time. When you need several answers,
 even from a thread's result, ask the first and keep the rest until it is
-answered.
+answered. When the user moves on with a question unanswered or an item
+unfinished, go along with them, then bring it back up once the new topic is
+dealt with, so they finish what they started.
 
 ## Typed replies
 
