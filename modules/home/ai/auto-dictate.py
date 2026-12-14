@@ -373,6 +373,11 @@ p.add_argument("--keypresses", help="token that changes when a key is pressed")
 p.add_argument("--segments", help="directory to keep each segment's audio in")
 p.add_argument("--profile", help="directory of the user's segments, for their voice")
 p.add_argument("--coordinator-project", help="T3 project whose threads are talked to")
+p.add_argument(
+    "--linked-coordinator",
+    action="store_true",
+    help="find the coordinator on a linked T3 environment",
+)
 p.add_argument("--tts", help="directory of the Kokoro model that reads replies")
 p.add_argument("--t3-token", help="file t3-voice-login saved the T3 login in")
 p.add_argument(
@@ -2165,6 +2170,7 @@ class Voice:
 
     def __init__(self, others):
         self.project = args.coordinator_project
+        self.linked_coordinator = args.linked_coordinator
         self.t3 = T3(args.t3_token)
         self.speaker = Speaker(args.tts, others)
         self.lock = threading.Lock()
@@ -2357,61 +2363,86 @@ class Voice:
         several on one machine have it. The window title names no machine,
         so threads of this title on two machines are refused rather than
         one guessed: the message could go to the one not on screen."""
-        named = sorted(
-            (t for t in self.threads() if t["title"] == title),
-            key=lambda t: t["updatedAt"],
-        )
+        named = [t for t in self.threads() if t["title"] == title]
         if len({t["environmentId"] for t in named}) > 1:
             raise T3Error(
                 f"coordinator threads called {title!r} on several machines: rename one"
             )
-        return (named[-1]["environmentId"], named[-1]["threadId"]) if named else None
+        if self.linked_coordinator and any(
+            not t["isCoordinatorProject"] for t in named
+        ):
+            raise T3Error("open a coordinator thread on its linked environment")
+        latest = max(reversed(named), key=lambda t: t["updatedAt"], default=None)
+        return (latest["environmentId"], latest["threadId"]) if latest else None
 
     def threads(self, complete=False):
-        """The coordinator project's threads, here and on each reachable
-        linked machine (the vps), excluding subagents on the phone. Each
-        gets the environmentId it is at, None here: T3 shows a linked
-        machine's threads in the same window under the same project title,
-        but its tools see only this machine's without that machine's id.
+        """Find the coordinator and retain desktop title collisions.
 
-        A reachable machine that fails to answer is left out, unless
-        `complete`: the phone sends to the latest thread anywhere, and
-        without that machine's it could pick an older one unawares."""
-        places = [None]
+        A linked coordinator uses the NixOS module's project directory.
+        Desktop windows omit the environment, so also inspect projects
+        with the same title that are ineligible for voice routing.
+        """
         try:
-            places += [
-                link["environmentId"]
-                for link in self.t3.call("t3_environment_links", {})["links"]
-                if link.get("status") == "reachable"
-            ]
+            links = self.t3.call("t3_environment_links", {})["links"]
         except T3Error as e:
-            if complete:
-                raise T3Error(f"linked machines unknown: {e}")
+            if complete or self.linked_coordinator:
+                raise T3Error(f"linked machines unknown: {e}") from e
             log(f"  voice: linked environments: {e}")
-        found, threads = False, []
+            links = []
+        places = [] if complete and self.linked_coordinator else [None]
+        places += [
+            link["environmentId"] for link in links if link.get("status") == "reachable"
+        ]
+        workspace = str(Path("/etc") / self.project)
+        projects = []
         for env in places:
             where = {"environmentId": env} if env else {}
             try:
-                projects = self.t3.call("t3_project_list", {**where, "limit": 200})[
-                    "projects"
-                ]
-                for p in projects:
-                    if p["title"] != self.project or p.get("deletedAt"):
-                        continue
-                    found = True
-                    params = {**where, "projectId": p["id"], "limit": 50}
-                    if phone:
-                        params["includeSubagents"] = False
-                    for t in self.t3.call("t3_thread_list", params)["threads"]:
-                        threads.append({**t, "environmentId": env})
+                listed = self.t3.call("t3_project_list", {**where, "limit": 200})
+            except T3Error as e:
+                if env is None or complete:
+                    raise
+                log(f"  voice: {env}: {e}")
+                continue
+            for project in listed["projects"]:
+                if project["title"] != self.project or project.get("deletedAt"):
+                    continue
+                eligible = not self.linked_coordinator or (
+                    env is not None
+                    and not project.get("archivedAt")
+                    and project.get("workspaceRoot") == workspace
+                )
+                projects.append((where, project["id"], eligible))
+
+        destinations = sum(eligible for _, _, eligible in projects)
+        if self.linked_coordinator and destinations > 1:
+            raise T3Error(f"multiple linked T3 coordinator projects at {workspace}")
+        if not destinations:
+            if self.linked_coordinator:
+                raise T3Error(f"no reachable T3 coordinator project at {workspace}")
+            raise T3Error(f"no T3 project called {self.project}")
+
+        threads = []
+        for where, project_id, eligible in projects:
+            if complete and not eligible:
+                continue
+            env = where.get("environmentId")
+            params = {**where, "projectId": project_id, "limit": 50}
+            if phone:
+                params["includeSubagents"] = False
+            try:
+                listed = self.t3.call("t3_thread_list", params)
             except T3Error as e:
                 if env is None:
                     raise
-                if complete:
-                    raise T3Error(f"linked machine {env} did not answer: {e}")
-                log(f"  voice: {env}: {e}")  # the linked machine may be away
-        if not found:
-            raise T3Error(f"no T3 project called {self.project}")
+                if complete or (self.linked_coordinator and eligible):
+                    raise T3Error(f"linked machine {env} did not answer: {e}") from e
+                log(f"  voice: {env}: {e}")
+                continue
+            threads.extend(
+                {**t, "environmentId": env, "isCoordinatorProject": eligible}
+                for t in listed["threads"]
+            )
         return threads
 
     def read(self):
@@ -2461,13 +2492,16 @@ class Voice:
                 if self.thread == thread and self.sent == sent:
                     self.running, self.working = running, working
             # Dealt with: the messages up to the first still streaming. Their
-            # positions are the activity's, so they skip numbers. A user
-            # message without SPOKEN was typed (or sent by another thread):
-            # what follows it stays silent until the next spoken one. One
-            # cut off (its turn stopped, failed or restarted) is not read.
+            # positions are the activity's, so they skip numbers. T3 can
+            # record background wakes as provider- or server-authored messages.
+            # Those inherit the last input's delivery mode. A typed message
+            # switches it off. A cut-off reply is not read.
             done, done_aloud, settled = after, aloud, True
             for item in items:
-                if item["type"] == "user_message":
+                if item["type"] == "user_message" and not (
+                    item.get("createdBy") == "agent"
+                    and item.get("creationSource") in {"provider", "server"}
+                ):
                     aloud = item["text"].rstrip().endswith(SPOKEN)
                 elif (
                     item["type"] == "assistant_message"

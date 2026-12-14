@@ -221,8 +221,7 @@ in
     };
     voice.enable = lib.mkEnableOption ''
       voice mode: while T3 Code shows a coordinator thread, what is said is
-      sent to it and the replies are read aloud. Needs
-      my.programs.coordinator; run t3-voice-login once
+      sent to it and the replies are read aloud. Run t3-voice-login once
     '';
   };
   config = lib.mkIf cfg.enable {
@@ -378,6 +377,7 @@ in
             # Where t3-voice-login saves it.
             "--t3-token=%S/auto-dictate/t3-token.json"
           ]
+          ++ lib.optional (voiceCfg.enable && !coordinatorCfg.enable) "--linked-coordinator"
           ++ lib.optionals voiceCfg.phoneLink.enable [
             "--phone-link=%t/phone-link/on"
             "--local-dictation=%t/auto-dictate-local"
@@ -406,13 +406,6 @@ in
             ExecStart = lib.getExe' pkgs.coreutils "true";
           };
         };
-
-    assertions = [
-      {
-        assertion = voiceCfg.enable -> coordinatorCfg.enable;
-        message = "my.programs.autoDictate.voice talks to coordinator threads: enable my.programs.coordinator";
-      }
-    ];
 
     home.file = {
       # Global Claude Code context file

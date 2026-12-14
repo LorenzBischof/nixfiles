@@ -36,7 +36,6 @@ in
     # For auto-dictate: whether something was typed between two segments.
     keypress-activity.enable = true;
   };
-  my.programs.coordinator.enable = true;
   # upower automatically hibernates when battery is low
   services.upower = {
     enable = true;

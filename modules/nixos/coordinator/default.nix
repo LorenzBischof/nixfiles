@@ -1,6 +1,15 @@
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.my.programs.coordinator;
+  watchPath = "${cfg.project}/watch-thread";
+  instructions = pkgs.writeText "coordinator.md" (
+    builtins.replaceStrings [ "@command@" ] [ "/etc/${watchPath}" ] (builtins.readFile ./coordinator.md)
+  );
 in
 {
   options.my.programs.coordinator = {
@@ -20,25 +29,27 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    # The coordinator project's folder: every thread in it, Claude or Codex,
-    # hands work to other threads, answering a spoken message (voice mode
-    # ends each with "[spoken]") in short spoken sentences and a typed one
-    # normally. CLAUDE.md is the same file as AGENTS.md rather than an
+    # The coordinator project's folder: both harnesses use the same
+    # instructions. CLAUDE.md is the same file as AGENTS.md rather than an
     # @AGENTS.md import, which would resolve next to the link's target in
     # /nix/store and load nothing. Outside the home directory, so Claude
     # doesn't load the vps's ~/CLAUDE.md for task threads into it as a
     # parent's; Codex still reads ~/.codex/AGENTS.md everywhere.
     #
-    # TODO: The instructions launch task threads with t3_thread_launch and
-    # wait on each in a delegate_task child in this project, because T3's
-    # delegate_task refuses a local child in another project (the
-    # coordinator project holds no code), and a launched thread never wakes
-    # its launcher: only delegate_task children do.
-    # https://github.com/pingdotgg/t3code/issues/30329, still open on T3
-    # Code 0.1.12 as of 2026-12. Drop the background wait and switch the
-    # instructions to delegate_task with target.projectId once T3 ships
-    # https://github.com/pingdotgg/t3code/pull/28859.
-    environment.etc."${cfg.project}/AGENTS.md".source = ./coordinator.md;
-    environment.etc."${cfg.project}/CLAUDE.md".source = ./coordinator.md;
+    # TODO: T3 0.1.12 (2026-12) has no launcher notification for top-level
+    # threads. Drop the watcher when T3 can notify the launching thread.
+    # https://github.com/pingdotgg/t3code/issues/39353
+    environment.etc."${cfg.project}/AGENTS.md".source = instructions;
+    environment.etc."${cfg.project}/CLAUDE.md".source = instructions;
+    environment.etc."${watchPath}" = {
+      source = pkgs.writeScript "coordinator-watch-thread" ''
+        #!${pkgs.python3}/bin/python3
+        ${builtins.readFile ./watch-thread.py}
+      '';
+    };
+    # Bare deny rules remove tools from Claude's context in this project.
+    environment.etc."${cfg.project}/.claude/settings.json".text = builtins.toJSON {
+      permissions.deny = [ "Artifact" ];
+    };
   };
 }
