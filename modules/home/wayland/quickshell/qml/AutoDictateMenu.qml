@@ -20,6 +20,12 @@ Column {
     // Whether the phone is in a call.
     required property bool phoneConnected
 
+    // What the two voice sliders are when never moved: auto-dictate's PACE and
+    // SENTENCE_PAUSE, and AutoDictate.qml's adapter.
+    readonly property real defaultSpeed: 1.1
+    readonly property real defaultPause: 0.45
+    readonly property bool voiceIsDefault: Math.abs(root.settings.voiceSpeed - root.defaultSpeed) < 0.001 && Math.abs(root.settings.sentencePause - root.defaultPause) < 0.001
+
     signal toggleDictation
     signal togglePhoneLink
 
@@ -165,6 +171,52 @@ Column {
         detail: root.settings.soundCues ? "on" : "off"
 
         onClicked: root.settings.soundCues = !root.settings.soundCues
+    }
+
+    // How fast replies are read and how long it waits between sentences. The
+    // ranges are auto-dictate's LIMITS; the starting values its defaults.
+    MenuSlider {
+        width: parent.width
+        visible: Config.autoDictateVoice
+
+        icon: "󰓅"
+        from: 0.7
+        to: 1.5
+        stepSize: 0.05
+        value: root.settings.voiceSpeed
+        valueText: `${root.settings.voiceSpeed.toFixed(2)}x`
+        valueWidth: Config.menuValueWidth * 5 / 4
+
+        onMoved: value => root.settings.voiceSpeed = value
+    }
+
+    MenuSlider {
+        width: parent.width
+        visible: Config.autoDictateVoice
+
+        icon: "󰏤"
+        from: 0
+        to: 1
+        stepSize: 0.05
+        value: root.settings.sentencePause
+        valueText: `${root.settings.sentencePause.toFixed(2)}s`
+        valueWidth: Config.menuValueWidth * 5 / 4
+
+        onMoved: value => root.settings.sentencePause = value
+    }
+
+    // Shown once either slider has moved off its default.
+    MenuRow {
+        width: parent.width
+        visible: Config.autoDictateVoice && !root.voiceIsDefault
+
+        icon: "󰜉"
+        text: "Reset voice"
+
+        onClicked: {
+            root.settings.voiceSpeed = root.defaultSpeed;
+            root.settings.sentencePause = root.defaultPause;
+        }
     }
 
     // On, the phone may call the laptop: see phone-link.nix.

@@ -155,6 +155,8 @@ BarModule {
             property bool voiceProfile: true
             property bool keepSegments: false
             property string segmentDescription: ""
+            property real voiceSpeed: 1.1
+            property real sentencePause: 0.45
         }
     }
 
