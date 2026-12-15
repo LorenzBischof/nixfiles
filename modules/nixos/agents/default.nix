@@ -17,12 +17,7 @@ let
     skillPackages = [
       (pkgs.callPackage ../../../packages/agent-skills { })
     ];
-    # T3 Code sessions have T3's own browser, so playwright-cli's skill is
-    # only for hc terminals, which don't.
-    hcSkillPackages = [
-      llmAgents.herdr-core
-      (pkgs.callPackage ../../../packages/playwright-cli-skill { inherit (cfg) browser browserEnv; })
-    ];
+    hcSkillPackages = [ llmAgents.herdr-core ];
     inherit (cfg) mcpServers plugins;
     claudeSettings = cfg.claude.settings;
     codexConfig = cfg.codex.config;
@@ -38,21 +33,6 @@ in
       type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
       default = { };
       description = "MCP servers in Claude's .mcp.json shape; translated for Codex.";
-    };
-    browser = lib.mkOption {
-      type = lib.types.package;
-      default = pkgs.chromium;
-      defaultText = lib.literalExpression "pkgs.chromium";
-      description = "Browser that playwright-cli drives.";
-    };
-    browserEnv = lib.mkOption {
-      type = lib.types.attrsOf lib.types.str;
-      default = { };
-      example = {
-        DISPLAY = "127.0.0.1:99";
-        PLAYWRIGHT_MCP_HEADLESS = "false";
-      };
-      description = "Environment playwright-cli runs with.";
     };
     plugins = lib.mkOption {
       type = with lib.types; attrsOf (either path (attrsOf (nullOr path)));

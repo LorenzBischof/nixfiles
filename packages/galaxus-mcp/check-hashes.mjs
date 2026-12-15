@@ -12,8 +12,7 @@
 // specified persisted operation key is invalid." - both inside an HTTP 200.
 //
 // No browser and no page fetch: one small GraphQL request per operation. The
-// refresh, which does need the HTML and JS bundles, is the
-// .agents/skills/galaxus-refresh-hashes skill.
+// refresh is the galaxus-mcp fork's nightly refresh-hashes workflow.
 import { writeFileSync } from "node:fs";
 import { GalaxusClient, GalaxusError, OPERATION_NAMES } from "./dist/client.js";
 
@@ -75,6 +74,6 @@ if (stale.length) {
     `galaxus-mcp: ${stale.length}/${OPERATION_NAMES.length} operation hashes have rotated: ${stale.join(", ")}`,
   );
   console.error(
-    "Follow the galaxus-refresh-hashes skill, then `just switch vps`.",
+    "Merge the refresh-hashes PR on LorenzBischof/galaxus-mcp, then `nix flake update galaxus-mcp` and `just switch vps`.",
   );
 }
