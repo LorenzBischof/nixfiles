@@ -241,7 +241,7 @@ in
                   severity: warning
                 annotations:
                   summary: "Galaxus query hashes have rotated ({{ $value }} stale)"
-                  description: "The shop no longer accepts {{ $value }} of the persisted query hashes, so galaxus-mcp tools are failing. Follow the galaxus-refresh-hashes skill, then switch vps."
+                  description: "The shop no longer accepts {{ $value }} of the persisted query hashes, so galaxus-mcp tools are failing. Merge the refresh-hashes PR on LorenzBischof/galaxus-mcp, then update the galaxus-mcp input and switch vps."
               # The check itself going quiet hides a rotation, so alert on the
               # metric ageing out. last_over_time bridges scrape gaps; the daily
               # timer means 3 days is several missed runs, not one late one.

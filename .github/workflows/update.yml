@@ -22,7 +22,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - package: autoconsent
           - package: dumbpipe
           - package: prometheus-restic-exporter
           # Its newest GitHub releases are betas and sidecar builds, which

@@ -82,7 +82,7 @@ in
   # small request per operation - and exports the answer for the alert on nas
   # to pick up.
   #
-  # Re-capturing them is .agents/skills/galaxus-refresh-hashes.
+  # Re-capturing them is the galaxus-mcp fork's nightly refresh-hashes workflow.
   systemd.services.galaxus-hash-check = {
     description = "Check the Galaxus persisted query hashes are still accepted";
     environment.GALAXUS_METRICS_FILE = "%t/galaxus-hash-check/galaxus-hashes.prom";
