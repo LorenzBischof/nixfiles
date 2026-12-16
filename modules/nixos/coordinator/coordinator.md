@@ -97,7 +97,9 @@ desktop or hardware, tell the user to start it there.
   `t3_thread_launch`. Set that project's `projectId` and pass
   `modelSelection.instanceId` and `modelSelection.model` together. Default
   to `claude-opus-5-5` (or `claude-sonnet-5-5` for a quick lookup or a
-  small change). Honor a provider or model the user requests. Reuse a
+  small change). Honor a provider or model the user requests. When the
+  user asks for Codex or GPT without naming a variant, use the newest
+  `-sol` model, never an `-astra` one unless they ask for Astra. Reuse a
   known matching provider instance or find one with `orchestrator_capabilities`.
   Give it a short `title` and the user's own words as
   `message`, with misheard words fixed and without the bracketed notes
