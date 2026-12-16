@@ -6,8 +6,8 @@
   ...
 }:
 let
-  # A normal login user, not a system user: hc and T3 Code need a lingering
-  # user manager to start their units under. Not lbischof, whose passwordless
+  # A normal login user, not a system user: T3 Code and k3s need a lingering
+  # user manager to run under. Not lbischof, whose passwordless
   # sudo would hand every agent root.
   user = "agent";
   # Pinned so the slice below can name it.
@@ -249,8 +249,7 @@ in
   users.users.${user} = {
     inherit uid;
     isNormalUser = true;
-    # The user manager, and so every terminal, start at boot and outlive every
-    # SSH session. hc would enable this itself if it were off.
+    # The user manager starts at boot and outlives every SSH session.
     linger = true;
     # Read the system journal without root, to debug the services here. See
     # the coredump and retention settings below for what that exposes.
@@ -273,9 +272,10 @@ in
   # about 1G). With jane's 4G (jane.nix), the memory ceiling leaves those ~3G;
   # the low CPU and IO weights let agents use every core when the box is idle
   # and make them yield the moment another service wants it. A cap at 6G once
-  # throttled the slice so hard that hc stopped answering with ~10 Claude
-  # sessions open, each with its own basic-memory MCP. On the whole slice
-  # rather than a unit, because hc creates its units at runtime.
+  # throttled the slice so hard that the agents' terminal server stopped
+  # answering with ~10 Claude sessions open, each with its own basic-memory
+  # MCP. On the whole slice
+  # rather than a unit, so it holds the T3 server, k3s and SSH sessions alike.
   systemd.slices."user-${toString uid}" = {
     overrideStrategy = "asDropin";
     sliceConfig = {
@@ -306,8 +306,7 @@ in
     };
     # What `--approve-for-me` sets: commands outside the workspace-write
     # sandbox go to Codex's automatic reviewer rather than wait for a person
-    # who may not be watching. hc needs that too: its socket is a network
-    # connection to the sandbox, and network access stays off.
+    # who may not be watching.
     codex.config = {
       approvals_reviewer = "auto_review";
       approval_policy = "on-request";
@@ -339,5 +338,7 @@ in
     "L+ /home/${user}/.config/git/config - - - - ${gitConfig}"
     "L+ /home/${user}/CLAUDE.md - - - - ${./agent-instructions.md}"
     "L+ /home/${user}/.codex/AGENTS.md - - - - ${./agent-instructions.md}"
+    # The helper role briefs.
+    "L+ /home/${user}/.config/agent-roles - - - - ${./roles}"
   ];
 }

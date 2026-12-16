@@ -1,6 +1,6 @@
 # Environment
 
-You are running as the `agent` user on a NixOS machine. This whole environment is defined in [nixfiles](https://github.com/LorenzBischof/nixfiles) (forked to `lorenzbischof-agents/nixfiles`, and cloned to `~/nixfiles`). That includes the installed packages, git config, secrets, this file, and tools such as `codex` and `pr-watch`. The `agent` user itself is defined in `hosts/vps/agents.nix`, this file in `hosts/vps/agent-instructions.md`, herdr-core's setup in `hosts/vps/hc/`, and the Claude Code and Codex wrappers (with their skills, plugins and MCP servers) in `modules/nixos/agents/`.
+You are running as the `agent` user on a NixOS machine. This whole environment is defined in [nixfiles](https://github.com/LorenzBischof/nixfiles) (forked to `lorenzbischof-agents/nixfiles`, and cloned to `~/nixfiles`). That includes the installed packages, git config, secrets, this file, and tools such as `codex` and `pr-watch`. The `agent` user itself is defined in `hosts/vps/agents.nix`, this file in `hosts/vps/agent-instructions.md`, the helper role briefs in `hosts/vps/roles/`, and the Claude Code and Codex wrappers (with their skills, plugins and MCP servers) in `modules/nixos/agents/`.
 
 nixfiles is public: never mention what the private `nix-secrets` modules configure in a nixfiles comment, commit message or PR.
 
@@ -17,7 +17,7 @@ Before working around a limitation, find where it comes from. If it comes from a
 
 ## Starting other agents
 
-Some steps below start a separate agent (its own task and worktree, outliving you and followed by the user), a helper (role brief in `~/.config/herdr-core/templates/ROLE.md`, reports back to you) or a background command; start them the way your front end provides.
+Some steps below start a separate agent (its own task and worktree, outliving you and followed by the user), a helper (role brief in `~/.config/agent-roles/ROLE.md`, reports back to you) or a background command; start them the way your front end provides.
 
 ## Showing a page served here
 

@@ -238,8 +238,7 @@ in
             requires = [ "nftables.service" ];
             after = [ "nftables.service" ];
             serviceConfig = {
-              # A client of itself too: ovis's supervisor checks its server's
-              # health over the port.
+              # A client of itself too, so a service can reach its own port.
               NFTSet = [
                 "cgroup:inet:loopback:services"
                 "cgroup:inet:loopback:${clientsSet name}"

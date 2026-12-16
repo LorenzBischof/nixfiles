@@ -17,7 +17,6 @@ let
     skillPackages = [
       (pkgs.callPackage ../../../packages/agent-skills { })
     ];
-    hcSkillPackages = [ llmAgents.herdr-core ];
     inherit (cfg) mcpServers plugins;
     claudeSettings = cfg.claude.settings;
     codexConfig = cfg.codex.config;
@@ -35,11 +34,11 @@ in
       description = "MCP servers in Claude's .mcp.json shape; translated for Codex.";
     };
     plugins = lib.mkOption {
-      type = with lib.types; attrsOf (either path (attrsOf (nullOr path)));
+      type = with lib.types; attrsOf (either path (attrsOf path));
       default = { };
       description = ''
         Plugins registered under `<name>@nixos`: one directory for both
-        harnesses, or `{ claude, codex }` with one each (null to skip one).
+        harnesses, or `{ claude, codex }` with one each.
       '';
     };
     claude.settings = lib.mkOption {
@@ -104,8 +103,8 @@ in
         prefersReducedMotion = true;
         feedbackSurveyRate = 0;
         # After 5 auto-mode denials Claude Code opens a "Teach auto mode about
-        # your environment?" dialog, which blocks an agent in an hc terminal
-        # until someone answers it. "off" turns the whole setup feature off.
+        # your environment?" dialog, which blocks an unattended agent until
+        # someone answers it. "off" turns the whole setup feature off.
         skillOverrides."auto-mode-setup" = "off";
         # Entries are prose rules for the classifier. Keep each one short and
         # simple, and add one only for a block that actually happened: they
