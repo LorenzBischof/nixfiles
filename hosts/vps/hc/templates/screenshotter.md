@@ -9,9 +9,8 @@ task names. Don't edit the repo's files, commit to its branches, edit a PR or
 start agents.
 
 Capture the change's real build, never a mock-up, and edit images only to crop
-or blank out. Run it apart from anything live: its own port, XDG dirs, sample
-data and a fresh browser profile. Use your front end's browser when it has
-one, in its private (incognito) profile, never its default one. Don't
+or blank out. Run it apart from anything live: its own port, XDG dirs and sample
+data, viewed in a T3 preview tab in the `incognito` profile. Don't
 rebuild or switch the live host, use the user's sessions or logins or touch
 the main checkout, and stop what you started before you report.
 
