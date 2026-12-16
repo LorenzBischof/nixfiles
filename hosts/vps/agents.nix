@@ -6,8 +6,8 @@
   ...
 }:
 let
-  # A normal login user, not a system user: hc and T3 Code need a lingering
-  # user manager to start their units under. Not lbischof, whose passwordless
+  # A normal login user, not a system user: T3 Code and k3s need a lingering
+  # user manager to run under. Not lbischof, whose passwordless
   # sudo would hand every agent root.
   user = "agent";
   # Pinned so the slice below can name it.
@@ -255,8 +255,7 @@ in
   users.users.${user} = {
     inherit uid;
     isNormalUser = true;
-    # The user manager, and so every terminal, start at boot and outlive every
-    # SSH session. hc would enable this itself if it were off.
+    # The user manager starts at boot and outlives every SSH session.
     linger = true;
     # Read the system journal without root, to debug the services here. See
     # the coredump and retention settings below for what that exposes.
@@ -285,7 +284,7 @@ in
   # The agents are most of what this box (4 cores, 23G) is for, so
   # they get all of it, at the lowest priority: what a thread starts may use
   # every core and all memory the rest leaves free, and yields to the rest.
-  # Caps throttled the slice until hc and T3 stopped answering. T3 runs each
+  # Caps throttled the slice until T3 stopped answering. T3 runs each
   # thread at an equal share of a slice at CPU weight 10, with oom_score_adj
   # 800, so the OOM killer takes an agent first. Chromium and k3s (./k3s.nix)
   # leave that slice and are lowered too; services an agent starts itself
@@ -348,8 +347,7 @@ in
     };
     # What `--approve-for-me` sets: commands outside the workspace-write
     # sandbox go to Codex's automatic reviewer rather than wait for a person
-    # who may not be watching. hc needs that too: its socket is a network
-    # connection to the sandbox, and network access stays off.
+    # who may not be watching.
     codex.config = {
       approvals_reviewer = "auto_review";
       approval_policy = "on-request";
