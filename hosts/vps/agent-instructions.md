@@ -106,6 +106,8 @@ How to fork and how to open the PR depends on whose repo it is:
 | `LorenzBischof`, private | the user forks it: give them `https://github.com/LorenzBischof/REPO/fork` and wait | the user opens it: give them the compare link |
 | anyone else's | `gh repo fork OWNER/REPO --org lorenzbischof-agents --clone=false` | the user opens it: give them the compare link |
 
+Write every PR body, including a compare link's, from the target repo's PR template when it has one (`pull_request_template.md` or a `PULL_REQUEST_TEMPLATE/` directory, in `.github/`, `docs/` or the root, any case): keep its headings and checklists and fill them in. A body you pass replaces the template rather than merging with it.
+
 The compare link opens GitHub's PR form with title and body prefilled; URL-encode both:
 
 ```
