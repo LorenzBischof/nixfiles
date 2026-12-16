@@ -32,6 +32,12 @@ let
     [ "$2" = get ] || exit 0
     printf 'username=x-access-token\npassword=%s\n' "$(< "$1")"
   '';
+
+  # Plus spoken.md: voice mode can talk to any thread.
+  agentInstructions = pkgs.writeText "agent-instructions.md" (
+    builtins.readFile ./agent-instructions.md + "\n" + builtins.readFile ../../modules/home/ai/spoken.md
+  );
+
   # `glab auth login` makes itself git's helper for gitlab.com with `git config
   # --global`, which fails on this read-only file. Finding a glab helper
   # already set there, it skips that step.
@@ -337,7 +343,7 @@ in
     "d /home/${user}/.config/git 0755 ${user} ${config.users.users.${user}.group} -"
     "d /home/${user}/.codex 0700 ${user} ${config.users.users.${user}.group} -"
     "L+ /home/${user}/.config/git/config - - - - ${gitConfig}"
-    "L+ /home/${user}/CLAUDE.md - - - - ${./agent-instructions.md}"
-    "L+ /home/${user}/.codex/AGENTS.md - - - - ${./agent-instructions.md}"
+    "L+ /home/${user}/CLAUDE.md - - - - ${agentInstructions}"
+    "L+ /home/${user}/.codex/AGENTS.md - - - - ${agentInstructions}"
   ];
 }
