@@ -38,8 +38,8 @@ shows a silent notification while the segment is still open.
 
 A segment that follows a typed one within CONTINUE, into the same window with
 no key pressed in between (--keypresses), continues its utterance: its text
-is typed after what is on screen, which is never rewritten, and in a
-coordinator thread joins the message. One whose speech began before the
+is typed after what is on screen, which is never rewritten, and in a T3
+thread talked to joins the message. One whose speech began before the
 commit was due is transcribed and judged together with its turn so far, so
 a short "…, too" passes as part of the sentence; only its own words are
 typed. Each segment goes through Parakeet once. Cleanup (voxtype-text with
@@ -54,9 +54,10 @@ capture carries on.
 --segments keeps each segment's audio and a JSON note, for labelling, while
 the bar's "keepSegments" is on; files older than KEEP_DAYS are deleted.
 
---coordinator-project talks to that T3 project's threads rather than
-dictating into them: see Voice. With --file, --coordinator-thread names the
-thread and --dry-run logs what would be read aloud.
+With --coordinator-project, the T3 threads T3 shows are talked to rather
+than dictated into, and that project's replies are read aloud: see Voice.
+With --file, --coordinator-thread names the thread and --dry-run logs what
+would be read aloud.
 
 While the --phone-link file exists, the call is heard rather than the microphone, and
 replies and cues go into it. Everything said goes to the latest coordinator
@@ -180,7 +181,7 @@ MIN_WORDS = 2  # a single word is too easily misheard as English...
 LONE_WORDS = {"yes", "no", "okay", "ok", "continue"}
 # "Send it" closing a sentence or clause, and not itself a question.
 SEND = re.compile(r"(?:^|(?<=[.!?,;]))\s*send it[.!]?\s*$", re.IGNORECASE)
-# Said alone in a coordinator thread: sends nothing, and the next message
+# Said alone in a T3 thread talked to: sends nothing, and the next message
 # starts a fresh session, as T3's /clear (which its API never sees) does.
 CLEAR = re.compile(
     r"^\s*(?:/clear|slash clear|clear (?:the )?context)[.!]?\s*$", re.IGNORECASE
@@ -256,9 +257,11 @@ OTHERS_HOLD = 0.5
 # sentence's onset, so speaking on doesn't swell the music.
 OTHERS_SPEECH_HOLD = 1.5
 OTHERS_POLL = 0.5  # seconds between looks for new streams while held down
+# A thread's statuses while a turn runs, which a message can restart.
+RUNNING = ("preparing", "queued", "starting", "running")
 POLL_RUNNING = 0.3  # seconds between reads of the thread while it works...
 POLL_IDLE = 2.0  # ...and otherwise, for what a finished background task adds
-# The warning: a message failed to send, or in a coordinator thread the
+# The warning: a message failed to send, or in a T3 thread talked to the
 # user's speech, close by, was skipped (unsure, too short, not English).
 # Speech skipped as another voice or far off gets nothing: mostly others and
 # the room. As short and soft as the sent chime, told apart from it by its
@@ -269,8 +272,8 @@ WARN_NOTES = (392, 311)
 # "Clear context": three notes falling, the last lower than any other cue's.
 CLEAR_NOTES = (784, 587, 392)
 HEARD_WORDS = 12  # words of a cut-off reply quoted in the next message
-# The last line of every message voice mode sends. It tells the coordinator
-# a message was spoken rather than typed, which T3's own note doesn't: that
+# The last line of every message voice mode sends. It tells the thread a
+# message was spoken rather than typed, which T3's own note doesn't: that
 # says only that it came through T3's tools, as messages other threads send
 # do too. Only replies to a message with it are read aloud.
 SPOKEN = "[spoken]"
@@ -372,7 +375,9 @@ p.add_argument("--dry-run", action="store_true", help="log instead of typing")
 p.add_argument("--keypresses", help="token that changes when a key is pressed")
 p.add_argument("--segments", help="directory to keep each segment's audio in")
 p.add_argument("--profile", help="directory of the user's segments, for their voice")
-p.add_argument("--coordinator-project", help="T3 project whose threads are talked to")
+p.add_argument(
+    "--coordinator-project", help="T3 project whose threads' replies are read aloud"
+)
 p.add_argument(
     "--linked-coordinator",
     action="store_true",
@@ -2152,21 +2157,25 @@ def at(thread):
 class Voice:
     """Talking to a T3 thread rather than dictating into it.
 
-    While a T3 window, focused or not, shows a coordinator thread (its
+    While a T3 window, focused or not, shows a thread of any project (its
     title is "project / thread title"), the user's English is sent to that
-    thread through T3's MCP endpoint, an utterance at a time, and each of
-    its messages is read aloud once finished, until another thread is
-    talked to or the user types to this one: replies to a typed message
-    stay silent. A chime says a message is going.
-    A message within RESTART of the last one to the thread restarts its turn.
+    thread through T3's MCP endpoint, an utterance at a time. A chime says a
+    message is going. A message within RESTART of the last one to the
+    thread restarts its turn.
+
+    A coordinator thread's messages are also read aloud once finished,
+    until another coordinator thread is talked to or the user types to this
+    one: replies to a typed message stay silent. Other threads' replies are
+    only shown.
 
     Speech holds the reading after a voice profile match. If the segment
     turns out to be noise or a backchannel ("mhm"), the reading goes on
     from the sentence it cut; otherwise the message sent ends with what was
     heard, [interrupted while hearing: "..."], or UNHEARD for replies
     dropped unread, and then SPOKEN. The notes go last
-    because T3 shows a message from its tools by its first line. Said alone, "stop" and "repeat
-    that" act on the reading and send nothing."""
+    because T3 shows a message from its tools by its first line. Said alone
+    to a coordinator thread, or while a reply is read, "stop" and "repeat
+    that" act on the reading and send nothing; otherwise they are sent."""
 
     def __init__(self, others):
         self.project = args.coordinator_project
@@ -2205,13 +2214,18 @@ class Voice:
                 return
 
     def target(self, nodes):
-        """The thread title, if a T3 window shows a coordinator thread,
-        focused or not; the focused one first if several do."""
+        """The window title, "project / thread title", if a T3 window shows
+        a thread, focused or not; the focused one first if several do."""
         for node in sorted(nodes, key=lambda n: not n.get("focused")):
-            project, sep, title = (node.get("name") or "").partition(" / ")
-            if node.get("app_id") == T3_APP_ID and sep and project == self.project:
-                return title
+            name = node.get("name") or ""
+            if node.get("app_id") == T3_APP_ID and " / " in name:
+                return name
         return None
+
+    def reads(self, name):
+        """Whether replies in the thread this window title names are read
+        aloud: a coordinator thread's are."""
+        return phone or name is None or name.partition(" / ")[0] == self.project
 
     def phone_thread(self):
         """Resolve the latest top-level thread when a phone command is ready."""
@@ -2274,32 +2288,34 @@ class Voice:
         )
 
     def send(self, text, title=None, thread=None, start=None, end=None):
-        """Send through T3's API, to the thread given or the voice project
-        thread of this title, on the worker, so messages go in the order
-        said. Then read aloud what the thread gets after its last item
-        before the message. `start` and `end` are the speech's, on the
-        segment clock.
+        """Send through T3's API, to the coordinator thread given or the
+        thread a T3 window title names, on the worker, so messages go in
+        the order said. Then, in a coordinator thread, read aloud what the
+        thread gets after its last item before the message. `start` and
+        `end` are the speech's, on the segment clock.
 
         The chime plays first, not once T3 has the message: its round trip
         took 0.17s median and 0.74s p90 over 2026-12-03..10, longer than
         transcribing. A failure gets WARN_NOTES after it, and a notice."""
         self.speaker.cue()
         try:
-            if isinstance(thread, str):  # --coordinator-thread: one on this machine
-                thread = (None, thread)
             if thread is None:
-                thread = self.find(title)
-            if thread is None:
-                raise T3Error(f"no coordinator thread called {title!r}")
-            last = self.t3.call(
-                "t3_thread_read",
-                {
-                    **at(thread),
-                    "view": "activity",
-                    "limit": 1,
-                    "maxCharsPerItem": 1,
-                },
-            )["items"]
+                thread, status = self.find(title)
+                aloud, running = self.reads(title), status in RUNNING
+            else:
+                if isinstance(thread, str):  # --coordinator-thread: one on this machine
+                    thread = (None, thread)
+                aloud, running = True, self.running and thread == self.thread
+            if aloud:
+                last = self.t3.call(
+                    "t3_thread_read",
+                    {
+                        **at(thread),
+                        "view": "activity",
+                        "limit": 1,
+                        "maxCharsPerItem": 1,
+                    },
+                )["items"]
             message = {**at(thread), "message": text, "mode": "auto"}
             key = thread if phone else title
             if key in self.fresh:
@@ -2310,7 +2326,7 @@ class Voice:
                 and start is not None
                 and self.last[1] is not None
                 and start - self.last[1] <= RESTART
-                and self.running
+                and running
             ):
                 message["mode"] = "restart"
                 log(
@@ -2344,13 +2360,17 @@ class Voice:
             self.speaker.cue(WARN_NOTES)
             self.complain(e)
             return
+        self.complained = None
+        if not aloud:
+            # The coordinator thread followed, if any, is still read.
+            log(f"  voice: sent to {thread}, not read aloud")
+            return
         with self.lock:
             self.sent += 1
             self.thread, self.spoken, self.aloud = thread, set(), True
             self.after = last[-1]["position"] if last else -1
         self.sent_event.set()
         log(f"  voice: following {thread}")
-        self.complained = None
 
     def complain(self, error):
         log(f"  voice: {error}")
@@ -2358,37 +2378,44 @@ class Voice:
             self.complained = str(error)
             notify_segment("Voice mode", str(error))
 
-    def find(self, title):
-        """The coordinator thread with this title, the one updated last if
-        several on one machine have it. The window title names no machine,
-        so threads of this title on two machines are refused rather than
-        one guessed: the message could go to the one not on screen."""
-        named = [t for t in self.threads() if t["title"] == title]
-        if len({t["environmentId"] for t in named}) > 1:
+    def find(self, name):
+        """The one thread the T3 window title "project / thread title"
+        names, and its status. The title names neither machine nor thread
+        id, so a title that more than one thread has, on one machine or
+        several, is refused rather than one guessed, as is any lookup a
+        machine did not answer: the message could steer an agent not on
+        screen."""
+        project, _, title = name.partition(" / ")
+        named = [t for t in self.threads(project, title) if t["title"] == title]
+        if not named:
+            raise T3Error(f"no thread called {title!r} in {project}")
+        if len(named) > 1:
             raise T3Error(
-                f"coordinator threads called {title!r} on several machines: rename one"
+                f"{len(named)} threads called {title!r} in {project}: rename one"
             )
-        if self.linked_coordinator and any(
-            not t["isCoordinatorProject"] for t in named
-        ):
+        thread = named[0]
+        if project == self.project and not thread["isCoordinatorProject"]:
+            # T3's own server on this machine may keep a stale coordinator
+            # project of the same title.
             raise T3Error("open a coordinator thread on its linked environment")
-        latest = max(reversed(named), key=lambda t: t["updatedAt"], default=None)
-        return (latest["environmentId"], latest["threadId"]) if latest else None
+        return (thread["environmentId"], thread["threadId"]), thread.get("status")
 
-    def threads(self, complete=False):
-        """Find the coordinator and retain desktop title collisions.
+    def threads(self, project=None, title=None, complete=False):
+        """The threads of the T3 projects called `project` (the
+        coordinator's by default) on this machine and every reachable
+        linked one, with "environmentId" and "isCoordinatorProject"; with
+        `title`, only those whose title contains it. With
+        --linked-coordinator a coordinator project is one on a linked
+        machine at the NixOS module's project directory.
 
-        A linked coordinator uses the NixOS module's project directory.
-        Desktop windows omit the environment, so also inspect projects
-        with the same title that are ineligible for voice routing.
-        """
+        `complete`, for the phone, which talks to the coordinator alone:
+        only coordinator projects' top-level threads, and with
+        --linked-coordinator, exactly one such project."""
+        project = project or self.project
         try:
             links = self.t3.call("t3_environment_links", {})["links"]
         except T3Error as e:
-            if complete or self.linked_coordinator:
-                raise T3Error(f"linked machines unknown: {e}") from e
-            log(f"  voice: linked environments: {e}")
-            links = []
+            raise T3Error(f"linked machines unknown: {e}") from e
         places = [] if complete and self.linked_coordinator else [None]
         places += [
             link["environmentId"] for link in links if link.get("status") == "reachable"
@@ -2397,53 +2424,61 @@ class Voice:
         projects = []
         for env in places:
             where = {"environmentId": env} if env else {}
-            try:
-                listed = self.t3.call("t3_project_list", {**where, "limit": 200})
-            except T3Error as e:
-                if env is None or complete:
-                    raise
-                log(f"  voice: {env}: {e}")
-                continue
-            for project in listed["projects"]:
-                if project["title"] != self.project or project.get("deletedAt"):
+            listed = self.call_on(env, "t3_project_list", {**where, "limit": 200})
+            for found in listed["projects"]:
+                if found["title"] != project or found.get("deletedAt"):
                     continue
-                eligible = not self.linked_coordinator or (
-                    env is not None
-                    and not project.get("archivedAt")
-                    and project.get("workspaceRoot") == workspace
+                coordinator = project == self.project and (
+                    not self.linked_coordinator
+                    or (
+                        env is not None
+                        and not found.get("archivedAt")
+                        and found.get("workspaceRoot") == workspace
+                    )
                 )
-                projects.append((where, project["id"], eligible))
+                projects.append((where, found["id"], coordinator))
 
-        destinations = sum(eligible for _, _, eligible in projects)
-        if self.linked_coordinator and destinations > 1:
-            raise T3Error(f"multiple linked T3 coordinator projects at {workspace}")
-        if not destinations:
-            if self.linked_coordinator:
-                raise T3Error(f"no reachable T3 coordinator project at {workspace}")
-            raise T3Error(f"no T3 project called {self.project}")
+        if complete:
+            destinations = sum(coordinator for _, _, coordinator in projects)
+            if self.linked_coordinator and destinations > 1:
+                raise T3Error(f"multiple linked T3 coordinator projects at {workspace}")
+            if not destinations:
+                if self.linked_coordinator:
+                    raise T3Error(f"no reachable T3 coordinator project at {workspace}")
+                raise T3Error(f"no T3 project called {project}")
+        elif not projects:
+            raise T3Error(f"no T3 project called {project}")
 
         threads = []
-        for where, project_id, eligible in projects:
-            if complete and not eligible:
+        for where, project_id, coordinator in projects:
+            if complete and not coordinator:
                 continue
             env = where.get("environmentId")
             params = {**where, "projectId": project_id, "limit": 50}
-            if phone:
+            if title is not None:
+                params["titleContains"] = title
+            if complete:
                 params["includeSubagents"] = False
-            try:
-                listed = self.t3.call("t3_thread_list", params)
-            except T3Error as e:
-                if env is None:
-                    raise
-                if complete or (self.linked_coordinator and eligible):
-                    raise T3Error(f"linked machine {env} did not answer: {e}") from e
-                log(f"  voice: {env}: {e}")
-                continue
-            threads.extend(
-                {**t, "environmentId": env, "isCoordinatorProject": eligible}
-                for t in listed["threads"]
-            )
+            while True:
+                listed = self.call_on(env, "t3_thread_list", params)
+                threads.extend(
+                    {**t, "environmentId": env, "isCoordinatorProject": coordinator}
+                    for t in listed["threads"]
+                )
+                # The phone wants only the latest; a title, every match.
+                if complete or listed.get("nextCursor") is None:
+                    break
+                params["cursor"] = listed["nextCursor"]
         return threads
+
+    def call_on(self, env, tool, arguments):
+        """Call a T3 tool, saying which linked machine did not answer."""
+        try:
+            return self.t3.call(tool, arguments)
+        except T3Error as e:
+            if env is None:
+                raise
+            raise T3Error(f"linked machine {env} did not answer: {e}") from e
 
     def read(self):
         """Read each finished message in the followed thread aloud."""
@@ -2486,7 +2521,7 @@ class Voice:
                 self.complain(e)
                 time.sleep(POLL_IDLE)
                 continue
-            running = status in ("preparing", "queued", "starting", "running")
+            running = status in RUNNING
             working = running or status == "waiting"
             with self.lock:
                 if self.thread == thread and self.sent == sent:
@@ -2547,7 +2582,7 @@ class Utterance:
     judged with (see joins()).
 
     Dictated, each segment is typed as soon as it is transcribed, after what
-    is on screen; talked to a coordinator thread, it waits for commit().
+    is on screen; talked to a T3 thread, it waits for commit().
     Text once typed stays as it is: a pause may leave "I want to. Change
     it." where one sentence was said, which agents don't mind."""
 
@@ -2559,7 +2594,7 @@ class Utterance:
         self.shown = ""  # what was typed, or the message, cleaned
         self.keys = None  # the keypress token after typing
         self.start = None  # where its first segment's speech started
-        self.title = None  # the coordinator thread talked to, if not dictated
+        self.title = None  # the T3 window title talked to, if not dictated
         self.talking = False
         self.note = ""  # what was heard of a reply the speech interrupted
         self.pending = False  # whether a commit has something to do
@@ -2592,12 +2627,12 @@ class Utterance:
     @staticmethod
     def place(nodes):
         """Where a segment goes now: the focused window's id, or ("voice",
-        title) for a coordinator thread talked to, and that title."""
+        title) for a T3 thread talked to, and that window title."""
         if phone:
             return ("voice", None), None  # resolve the thread at commit
         focused = focused_window(nodes)
-        # Auto-send off in the bar: a coordinator thread is dictated into like
-        # any other window, and only while it is focused.
+        # Auto-send off in the bar: a T3 thread is dictated into like any
+        # other window, and only while it is focused.
         title = voice.target(nodes) if voice and settings["autoSend"] else None
         if title is not None or (voice and args.file and args.coordinator_thread):
             return ("voice", title), title
@@ -2640,7 +2675,7 @@ class Utterance:
                 self.__init__()
                 voice.clear(title)
                 return
-            if voice.playback(text):
+            if (voice.reads(title) or voice.speaker.busy) and voice.playback(text):
                 return
         elif (
             not talking
@@ -2648,9 +2683,9 @@ class Utterance:
             and any(c.match(text) for c in PLAYBACK)
             and len(WORD.findall(text)) == 1
         ):
-            # Let through for coordinator threads only: a lone word is too
-            # often misheard to type.
-            log("  playback command outside a coordinator thread, dropped")
+            # Let through for T3 threads only: a lone word is too often
+            # misheard to type.
+            log("  playback command outside a T3 thread, dropped")
             return
         follows = self.follows(start, window, joined)
         if joined and not follows:

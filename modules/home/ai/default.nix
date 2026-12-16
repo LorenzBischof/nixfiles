@@ -205,9 +205,9 @@ in
         whether every segment's audio and verdict is kept in
         ~/.local/state/auto-dictate/segments, to label for the voice profile,
         and a description of what is being recorded to save with them,
-        whether Enter is pressed once the user stops speaking, whether
-        coordinator threads are talked to, and whether their
-        replies are read aloud.
+        whether Enter is pressed once the user stops speaking, whether the
+        thread T3 shows is talked to rather than dictated into, and whether
+        coordinator threads' replies are read aloud.
       '';
     };
     languageProbe = lib.mkOption {
@@ -221,8 +221,8 @@ in
       '';
     };
     voice.enable = lib.mkEnableOption ''
-      voice mode: while T3 Code shows a coordinator thread, what is said is
-      sent to it and the replies are read aloud. Run t3-voice-login once
+      voice mode: while T3 Code shows a thread, what is said is sent to it, and
+      a coordinator thread's replies are read aloud. Run t3-voice-login once
     '';
   };
   config = lib.mkIf cfg.enable {
