@@ -50,8 +50,7 @@ in
     # the source, not tried). tailscale 1.104.6, 2026-11; not reported
     # upstream. Drop once tailscaled gates `dial` behind write permission, or
     # close it here by making /run/tailscale 0750 with a group only
-    # tailscale-nginx-auth joins (agents and ovis then lose `tailscale
-    # status`).
+    # tailscale-nginx-auth joins (agents then lose `tailscale status`).
     networking.nftables.tables.private_egress = {
       family = "inet";
       content = ''
