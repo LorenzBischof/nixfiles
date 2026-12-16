@@ -19,9 +19,9 @@ Before working around a limitation, find where it comes from. If it comes from a
 
 Some steps below start a separate agent (its own task and worktree, outliving you and followed by the user), a helper (role brief in `~/.config/herdr-core/templates/ROLE.md`, reports back to you) or a background command; start them the way your front end provides.
 
-## Showing a page served here
+## Browsing
 
-To let the user see a page served on this host, open it in a browser they see in your front end when it has one, in a private profile rather than theirs: it reaches this host's ports itself. Without one, give them an SSH port forward.
+For anything on the web, from finding a product to checking a page you built, use T3 Code's browser, the `preview_*` tools. It also reaches this host's ports, so use it to show the user a page served here.
 
 ## x86_64 and KVM
 
