@@ -17,7 +17,6 @@ let
     skillPackages = [
       (pkgs.callPackage ../../../packages/agent-skills { })
     ];
-    hcSkillPackages = [ llmAgents.herdr-core ];
     inherit (cfg) mcpServers plugins;
     claudeSettings = cfg.claude.settings;
     claudeUserPlugins = cfg.claude.userPlugins;
@@ -119,8 +118,8 @@ in
         prefersReducedMotion = true;
         feedbackSurveyRate = 0;
         # After 5 auto-mode denials Claude Code opens a "Teach auto mode about
-        # your environment?" dialog, which blocks an agent in an hc terminal
-        # until someone answers it. "off" turns the whole setup feature off.
+        # your environment?" dialog, which blocks an unattended agent until
+        # someone answers it. "off" turns the whole setup feature off.
         skillOverrides."auto-mode-setup" = "off";
         # Entries are prose rules for the classifier. Keep each one short and
         # simple, and add one only for a block that actually happened: they

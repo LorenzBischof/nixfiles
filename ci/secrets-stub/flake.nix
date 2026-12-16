@@ -65,7 +65,6 @@
           "cooklang-deploy-key"
           "mcp-nginx-auth"
           "nix-daemon-aws-credentials"
-          "ovis-token"
         ];
       };
       homeManagerModule = { };

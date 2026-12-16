@@ -112,9 +112,8 @@ in
     my.homelab.ports = ports;
 
     # No server's user can take another's T3 port or a service's port while
-    # it restarts and collect what is sent to it. ovis runs the agent's code
-    # outside the agent's slice, so it is kept off the other T3 ports too.
-    # Accepted: other loopback ports, and Nix builds.
+    # it restarts and collect what is sent to it. Accepted: other loopback
+    # ports, and Nix builds.
     systemd.slices = lib.mkMerge (
       [
         {
@@ -136,14 +135,12 @@ in
         };
       }) servers
     );
-    systemd.services = lib.mkMerge (
-      [ { ovis.serviceConfig.SocketBindDeny = tcp (lib.remove servers.t3code.port ports); } ]
-      ++ lib.mapAttrsToList (_: s: {
-        "user@${toString config.users.users.${s.user}.uid}" = {
-          overrideStrategy = "asDropin";
-          serviceConfig.MemoryLow = mib s.memoryLow;
-        };
-      }) servers
-    );
+    systemd.services = lib.mapAttrs' (
+      _: s:
+      lib.nameValuePair "user@${toString config.users.users.${s.user}.uid}" {
+        overrideStrategy = "asDropin";
+        serviceConfig.MemoryLow = mib s.memoryLow;
+      }
+    ) servers;
   };
 }
