@@ -130,9 +130,10 @@ Column {
         visible: Config.autoDictateVoice
     }
 
-    // On, while T3 shows a coordinator thread, everything said is sent to it,
-    // whichever window has focus. Off, that thread is dictated into like any
-    // other window, only while focused and without sending.
+    // On, while T3 shows a thread of any project, everything said is sent to
+    // it, whichever window has focus; only a coordinator thread's replies are
+    // read aloud. Off, that thread is dictated into like any other window,
+    // only while focused and without sending.
     MenuRow {
         width: parent.width
         visible: Config.autoDictateVoice
