@@ -43,8 +43,8 @@ in
 
   # Re-apply on every mains plug/unplug, and when amdgpu registers the card at
   # boot (the boot-time oneshot otherwise races the driver and finds no
-  # attribute). `start`, not `restart`, for the same reason as npu-pmode in
-  # ai.nix: a plug event storm should queue, not kill an in-flight write.
+  # attribute). `start`, not `restart`: a plug event storm should queue, not
+  # kill an in-flight write.
   services.udev.extraRules = ''
     SUBSYSTEM=="power_supply", ATTR{type}=="Mains", ACTION=="change", RUN+="${pkgs.systemd}/bin/systemctl --no-block start panel-abm.service"
     SUBSYSTEM=="drm", KERNEL=="card[0-9]", ACTION=="add", RUN+="${pkgs.systemd}/bin/systemctl --no-block start panel-abm.service"
