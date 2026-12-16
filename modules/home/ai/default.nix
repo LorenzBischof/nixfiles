@@ -22,7 +22,8 @@ let
       substituteInPlace main.c --replace-fail "usleep(2000);" "usleep(200);"
     '';
   });
-  renderedAgentsMd = builtins.readFile cfg.agentsFile;
+  # Plus spoken.md: voice mode can talk to any thread.
+  renderedAgentsMd = builtins.readFile cfg.agentsFile + "\n" + builtins.readFile ./spoken.md;
 
   # TODO: voxtype's GGUF worker drops the per-token confidence that
   # transcribe.cpp's Parakeet decoder computes; the patch sends each word's

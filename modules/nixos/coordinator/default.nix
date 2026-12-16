@@ -8,7 +8,10 @@ let
   cfg = config.my.programs.coordinator;
   watchPath = "${cfg.project}/watch-thread";
   instructions = pkgs.writeText "coordinator.md" (
-    builtins.replaceStrings [ "@command@" ] [ "/etc/${watchPath}" ] (builtins.readFile ./coordinator.md)
+    builtins.replaceStrings
+      [ "@command@" "@spoken@" ]
+      [ "/etc/${watchPath}" (builtins.readFile ../../home/ai/spoken.md) ]
+      (builtins.readFile ./coordinator.md)
   );
 in
 {
