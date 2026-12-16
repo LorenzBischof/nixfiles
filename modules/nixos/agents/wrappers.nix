@@ -18,13 +18,8 @@
   codex,
   # In nixpkgs' installAgentSkills layout; their bin/ goes on PATH.
   skillPackages,
-  # The same, as the `hc` plugin, loaded only in herdr-core's terminals
-  # (HC_TERMINAL_ID set), so agents started elsewhere don't reach for hc. A
-  # plugin, as Claude's skillOverrides "off" doesn't hide a plugin's skill
-  # (2.1.332).
-  hcSkillPackages,
   # Name -> a directory with both a .claude-plugin and a .codex-plugin manifest,
-  # or { claude = dir; codex = dir; } where the two differ (null leaves one out).
+  # or { claude = dir; codex = dir; } where the two differ.
   plugins,
   # In Claude's .mcp.json shape. Codex gets them from /etc/codex/config.toml
   # instead, see ./default.nix.
@@ -39,18 +34,17 @@
 let
   name = "nixos";
 
-  skillsPlugin =
-    plugin: packages:
+  nixosPlugin =
     let
       manifest = {
-        name = plugin;
+        inherit name;
         version = "0.0.0";
         description = "Skills from nixfiles";
       };
     in
-    runCommand "${plugin}-skills-plugin" { } ''
+    runCommand "${name}-skills-plugin" { } ''
       mkdir -p $out/skills $out/.claude-plugin $out/.codex-plugin
-      for pkg in ${lib.escapeShellArgs packages}; do
+      for pkg in ${lib.escapeShellArgs skillPackages}; do
         cp -rL "$pkg"/share/skills/*/* $out/skills/
       done
       echo ${lib.escapeShellArg (builtins.toJSON manifest)} > $out/.claude-plugin/plugin.json
@@ -58,8 +52,6 @@ let
         lib.escapeShellArg (builtins.toJSON (manifest // { skills = "./skills/"; }))
       } > $out/.codex-plugin/plugin.json
     '';
-  nixosPlugin = skillsPlugin name skillPackages;
-  hcPlugin = skillsPlugin "hc" hcSkillPackages;
 
   allPlugins =
     lib.mapAttrs (
@@ -77,16 +69,8 @@ let
         claude = nixosPlugin;
         codex = nixosPlugin;
       };
-    }
-    // {
-      # Codex only: Claude gets it as --plugin-dir at launch.
-      hc = {
-        claude = null;
-        codex = hcPlugin;
-      };
     };
-  pluginsFor =
-    harness: lib.filterAttrs (_: dir: dir != null) (lib.mapAttrs (_: dirs: dirs.${harness}) allPlugins);
+  pluginsFor = harness: lib.mapAttrs (_: dirs: dirs.${harness}) allPlugins;
   claudePlugins = pluginsFor "claude";
   codexPlugins = pluginsFor "codex";
 
@@ -131,9 +115,8 @@ let
       source_type = "local";
       source = "${marketplace}";
     };
-    # hc's is off here, and turned on at launch in hc terminals.
     plugins = lib.mapAttrs' (
-      plugin: _: lib.nameValuePair "${plugin}@${name}" { enabled = plugin != "hc"; }
+      plugin: _: lib.nameValuePair "${plugin}@${name}" { enabled = true; }
     ) codexPlugins;
   } codexConfig;
 
@@ -141,14 +124,8 @@ let
     lib.mapAttrsToList (key: value: [
       "-c"
       "${key}=${toToml value}"
-    ]) (removeAttrs codexSettings [ "plugins" ])
+    ]) codexSettings
   );
-
-  # Codex's whole plugins table, with hc's on or off: Codex splits a dotted
-  # -c key at every dot, quotes or not (0.172), so `plugins."hc@nixos".enabled`
-  # alone can't turn it on.
-  codexPluginsArg =
-    hc: "plugins=${toToml (lib.recursiveUpdate codexSettings.plugins { "hc@${name}".enabled = hc; })}";
 
   # --mcp-config takes several values; an empty --settings after it ends the
   # list, so a prompt is not read as one.
@@ -164,7 +141,7 @@ let
   ]) (lib.attrValues claudePlugins);
 
   pathPrefix = ''
-    export PATH=${lib.makeBinPath (skillPackages ++ hcSkillPackages)}:"$PATH"
+    export PATH=${lib.makeBinPath skillPackages}:"$PATH"
   '';
 
   # Each owned key replaces the user's whole key of that name, and the rest of
@@ -214,9 +191,6 @@ in
         mcp | plugin | plugins | update | upgrade | install | doctor | auth | setup-token)
           exec ${lib.getExe claude-code} "$@" ;;
       esac
-      if [ -n "''${HC_TERMINAL_ID:-}" ]; then
-        set -- --plugin-dir ${hcPlugin} "$@"
-      fi
       # TODO: --plugin-dir rather than a --settings directory marketplace,
       # because Claude keeps a marketplace's old store path for the first launch
       # after a rebuild and drops EGM's agents (2.1.330, no upstream issue as of
@@ -256,11 +230,6 @@ in
         mv -T "$tmp" "$cache/${name}"
       fi
       exec {lock}>&-
-      if [ -n "''${HC_TERMINAL_ID:-}" ]; then
-        set -- -c ${lib.escapeShellArg (codexPluginsArg true)} "$@"
-      else
-        set -- -c ${lib.escapeShellArg (codexPluginsArg false)} "$@"
-      fi
       exec ${lib.getExe codex} ${lib.escapeShellArgs codexArgs} "$@"
     '';
   };
