@@ -48,6 +48,8 @@
           "nix-daemon-aws-credentials"
           "offline-backup-password"
           "outline-oidc-secret"
+          "photo-frame-immich-key"
+          "photo-frame-token"
           "paperless-password"
           "restic-env"
           "restic-password"
