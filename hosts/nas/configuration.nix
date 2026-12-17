@@ -35,6 +35,7 @@ in
     ./outline.nix
     ./umap.nix
     ./gpslogger.nix
+    ./photo-frame
     ../../modules/nixos
   ];
 
