@@ -336,6 +336,10 @@ in
       "scanner"
       "libvirtd"
       "kvm"
+      # USB serial devices (/dev/ttyACM*, /dev/ttyUSB*) are root:dialout 0660;
+      # without it Chrome's Web Serial flashers (ESP32 and the like) fail with
+      # "Failed to execute 'open' on 'SerialPort'".
+      "dialout"
     ];
     shell = pkgs.zsh;
   };
