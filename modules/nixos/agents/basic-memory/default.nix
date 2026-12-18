@@ -14,6 +14,7 @@ let
   basicMemory = pkgs.callPackage ./plugin.nix {
     basicMemory = pkgs.callPackage ../../../../packages/basic-memory { inherit inputs; };
     inherit (cfg) notesDir stateDir;
+    claudeSettings = agents.claude.settings.basicMemory;
   };
 
   # Hooks and skills read the `basicMemory` block of ~/.claude/settings.json
@@ -21,6 +22,9 @@ let
   # for one harness and keep the rest.
   hookSettings = lib.mapAttrs (_: lib.mkDefault) {
     primaryProject = "main";
+    # An audit log of session starts that nothing here reads, and that Claude's
+    # hook skips when it prints the brief built ahead (see ./plugin.nix).
+    captureEvents = false;
     # Claude Code's upstream default; pinned so Codex uses it too rather than
     # its own codex-remember/, which would split quick captures by harness.
     rememberFolder = "bm-remember";
@@ -71,5 +75,23 @@ in
     # For the parts of the graph the MCP tools do not cover: status, doctor,
     # project, reindex.
     environment.systemPackages = [ basicMemory.package ];
+
+    # Builds the SessionStart brief ahead of Claude's hook (see ./plugin.nix).
+    systemd.user.services.basic-memory-brief = {
+      description = "Rebuild the Basic Memory session brief";
+      unitConfig.ConditionPathIsDirectory = "%h/${cfg.notesDir}";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.getExe basicMemory.refreshBrief;
+        # A hung build would hold off every later one: oneshot has no start
+        # timeout by default. A build takes about 7 s.
+        TimeoutStartSec = "2min";
+      };
+    };
+    systemd.user.timers.basic-memory-brief = {
+      wantedBy = [ "timers.target" ];
+      # It rebuilds only once the copy is stale (see ./plugin.nix).
+      timerConfig.OnCalendar = "minutely";
+    };
   };
 }
