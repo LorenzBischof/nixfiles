@@ -37,6 +37,10 @@ let
     # The version comes from the flake input; a PyPI update check could only
     # ever nag, never apply.
     export BASIC_MEMORY_AUTO_UPDATE=false
+    # Likewise for FastMCP, whose startup banner checks PyPI (up to 2 s, every
+    # 12 h) before the MCP server answers.
+    export FASTMCP_SHOW_SERVER_BANNER=false
+    export FASTMCP_CHECK_FOR_UPDATES=off
     # Rerank search hits with a local cross-encoder (jina-reranker-v1-tiny-en,
     # fetched once into the fastembed cache in the state dir): it puts the right
     # note first where embedding distance alone picks a schema or a tangent.
