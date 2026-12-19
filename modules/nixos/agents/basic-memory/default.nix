@@ -15,6 +15,7 @@ let
     basicMemory = pkgs.callPackage ../../../../packages/basic-memory { inherit inputs; };
     inherit (cfg) notesDir stateDir;
     claudeSettings = agents.claude.settings.basicMemory;
+    codexSettings = agents.codex.ownedSettings."basic-memory.json".basicMemory;
   };
 
   # Hooks and skills read the `basicMemory` block of ~/.claude/settings.json
@@ -22,12 +23,19 @@ let
   # for one harness and keep the rest.
   hookSettings = lib.mapAttrs (_: lib.mkDefault) {
     primaryProject = "main";
-    # An audit log of session starts that nothing here reads, and that Claude's
-    # hook skips when it prints the brief built ahead (see ./plugin.nix).
+    # An audit log of session starts that nothing here reads, and that the
+    # hooks skip when they print the brief built ahead (see ./plugin.nix).
     captureEvents = false;
     # Claude Code's upstream default; pinned so Codex uses it too rather than
     # its own codex-remember/, which would split quick captures by harness.
     rememberFolder = "bm-remember";
+    # Likewise for checkpoints, which Codex would file under the name of the
+    # session's git checkout (codex/<dir>), one folder per T3 worktree, and
+    # its brief with it.
+    captureFolder = "sessions";
+    # Codex's brief would otherwise tell every unattended session to write a
+    # checkpoint after each compaction, a prompt the brief built ahead lacks.
+    checkpointOnCompact = false;
     placementConventions =
       "Folders say what kind of note it is: notes/ for findings and research, "
       + "decisions/ for type: decision notes, tasks/ for work in flight, "
@@ -75,6 +83,7 @@ in
         basicMemory = hookSettings;
       };
       codex.ownedSettings."basic-memory.json".basicMemory = hookSettings;
+      codex.systemConfig.hooks = basicMemory.codexHooks;
       # Writes to the graph go through without a prompt each time.
       codex.config.plugins."basic-memory@nixos".mcp_servers.basic-memory.tools =
         lib.genAttrs
@@ -91,7 +100,7 @@ in
     # project, reindex.
     environment.systemPackages = [ basicMemory.package ];
 
-    # Builds the SessionStart brief ahead of Claude's hook (see ./plugin.nix).
+    # Builds the SessionStart briefs ahead of the hooks (see ./plugin.nix).
     systemd.user.services.basic-memory-brief = {
       description = "Rebuild the Basic Memory session brief";
       unitConfig.ConditionPathIsDirectory = "%h/${cfg.notesDir}";
