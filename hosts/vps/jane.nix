@@ -17,6 +17,9 @@ in
     openssh.authorizedKeys.keys = config.users.users.lbischof.openssh.authorizedKeys.keys;
   };
 
+  # Her own Basic Memory server, on her graph and reachable only by her.
+  my.programs.agents.basicMemory.serverPorts.jane = 3004;
+
   my.services.galaxus-mcp.users = [ "jane" ];
   my.services.cooklang-mcp.users = [ "jane" ];
 

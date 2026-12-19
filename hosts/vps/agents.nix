@@ -298,8 +298,8 @@ in
     enable = true;
     # Local to this host: the graph lives in ~agent/basic-memory and only the
     # agents here use it. A tailnet server was tried and reverted (2026-11-13)
-    # for its unauthenticated REST API; this one serves only MCP. Codex and
-    # jane's sessions keep stdio.
+    # for its unauthenticated REST API; this one serves only MCP. Codex keeps
+    # stdio; jane has a server of her own (jane.nix).
     basicMemory.enable = true;
     basicMemory.serverPorts.agent = 3003;
     mcpServers = {
