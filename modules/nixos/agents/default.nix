@@ -64,6 +64,11 @@ in
       default = { };
       description = "Codex config.toml settings for this host, passed as `-c` flags.";
     };
+    codex.systemConfig = lib.mkOption {
+      type = (pkgs.formats.toml { }).type;
+      default = { };
+      description = "Codex's system config layer, /etc/codex/config.toml.";
+    };
     codex.ownedSettings = lib.mkOption {
       type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
       default = { };
@@ -92,13 +97,14 @@ in
     # cooklang with no url ("invalid transport", codex 0.172). Over a file
     # layer the same override merges in. Unlike the flag, ~/.codex/config.toml
     # now overrides these.
-    environment.etc."codex/config.toml" = lib.mkIf (cfg.mcpServers != { }) {
-      # Codex has no `type`; it tells the transport from `url` or `command`.
-      source = (pkgs.formats.toml { }).generate "codex-config.toml" {
-        mcp_servers = lib.mapAttrs (_: server: removeAttrs server [ "type" ]) cfg.mcpServers;
-      };
+    environment.etc."codex/config.toml" = lib.mkIf (cfg.codex.systemConfig != { }) {
+      source = (pkgs.formats.toml { }).generate "codex-config.toml" cfg.codex.systemConfig;
     };
     my.programs.agents = {
+      # Codex has no `type`; it tells the transport from `url` or `command`.
+      codex.systemConfig.mcp_servers = lib.mkIf (cfg.mcpServers != { }) (
+        lib.mapAttrs (_: server: removeAttrs server [ "type" ]) cfg.mcpServers
+      );
       plugins.egm = inputs.egm;
       claude.settings = lib.mapAttrs (_: lib.mkDefault) {
         attribution = {
