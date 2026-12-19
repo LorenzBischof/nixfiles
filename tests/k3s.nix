@@ -11,7 +11,7 @@ let
   web = port: "${pkgs.python3}/bin/python3 -m http.server --bind :: ${toString port}";
   ip = address: prefixLength: { inherit address prefixLength; };
   # The busybox the archive carries for k3s's own helper pods.
-  busybox = "rancher/mirrored-library-busybox:1.37.0";
+  busybox = "rancher/mirrored-library-busybox:1.38.0";
 in
 pkgs.testers.runNixOSTest {
   name = "k3s";
