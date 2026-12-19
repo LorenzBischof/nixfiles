@@ -285,9 +285,6 @@ in
     codex = mkPlugin {
       pluginDir = "codex";
       harness = "codex";
-      mcp = stdioServer // {
-        required = true;
-      };
       # Upstream calls it "codex"; the wrapper's cache layout and the
       # `<name>@nixos` key expect the name it is registered under. Its hooks
       # are registered as managed ones instead, see codexHooks.
