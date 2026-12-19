@@ -267,6 +267,15 @@ in
       (lib.hiPrio gh)
       prWatch
       ghaVm
+      (pkgs.writeShellApplication {
+        name = "tech-brief-collect";
+        runtimeInputs = [ pkgs.curl ];
+        text = ''
+          exec ${
+            lib.getExe (pkgs.python3.withPackages (ps: [ ps.feedparser ]))
+          } ${../../packages/tech-brief.py} "$@"
+        '';
+      })
       pkgs.git
       pkgs.jq
       pkgs.ripgrep
