@@ -26,8 +26,8 @@
   # Name -> a directory with both a .claude-plugin and a .codex-plugin manifest,
   # or { claude = dir; codex = dir; } where the two differ (null leaves one out).
   plugins,
-  # In Claude's .mcp.json shape. Codex gets them from /etc/codex/config.toml
-  # instead, see ./default.nix.
+  # In Claude's .mcp.json shape, for the nixos plugin. Codex gets them from
+  # /etc/codex/config.toml instead, see ./default.nix.
   mcpServers,
   # Top-level keys owned in $CLAUDE_CONFIG_DIR/settings.json.
   claudeSettings,
@@ -39,8 +39,10 @@
 let
   name = "nixos";
 
+  # Only Claude reads mcpServers from the manifest; Codex gets them from
+  # /etc/codex/config.toml.
   skillsPlugin =
-    plugin: packages:
+    plugin: packages: mcpServers:
     let
       manifest = {
         name = plugin;
@@ -53,13 +55,21 @@ let
       for pkg in ${lib.escapeShellArgs packages}; do
         cp -rL "$pkg"/share/skills/*/* $out/skills/
       done
-      echo ${lib.escapeShellArg (builtins.toJSON manifest)} > $out/.claude-plugin/plugin.json
+      echo ${
+        lib.escapeShellArg (
+          builtins.toJSON (manifest // lib.optionalAttrs (mcpServers != { }) { inherit mcpServers; })
+        )
+      } > $out/.claude-plugin/plugin.json
       echo ${
         lib.escapeShellArg (builtins.toJSON (manifest // { skills = "./skills/"; }))
       } > $out/.codex-plugin/plugin.json
     '';
-  nixosPlugin = skillsPlugin name skillPackages;
-  hcPlugin = skillsPlugin "hc" hcSkillPackages;
+  # Claude gets the MCP servers from this plugin, not --mcp-config: a server
+  # from that flag holds the first request until every server has connected
+  # (about 6 s on the vps, 2.1.332), while plugin servers connect in the
+  # background.
+  nixosPlugin = skillsPlugin name skillPackages mcpServers;
+  hcPlugin = skillsPlugin "hc" hcSkillPackages { };
 
   allPlugins =
     lib.mapAttrs (
@@ -150,15 +160,7 @@ let
   codexPluginsArg =
     hc: "plugins=${toToml (lib.recursiveUpdate codexSettings.plugins { "hc@${name}".enabled = hc; })}";
 
-  # --mcp-config takes several values; an empty --settings after it ends the
-  # list, so a prompt is not read as one.
-  claudeArgs = [
-    "--mcp-config"
-    (builtins.toJSON { inherit mcpServers; })
-    "--settings"
-    "{}"
-  ]
-  ++ lib.concatMap (dir: [
+  claudeArgs = lib.concatMap (dir: [
     "--plugin-dir"
     "${dir}"
   ]) (lib.attrValues claudePlugins);
