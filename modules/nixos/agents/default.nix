@@ -20,6 +20,7 @@ let
     hcSkillPackages = [ llmAgents.herdr-core ];
     inherit (cfg) mcpServers plugins;
     claudeSettings = cfg.claude.settings;
+    claudeUserPlugins = cfg.claude.userPlugins;
     codexConfig = cfg.codex.config;
     codexOwnedSettings = cfg.codex.ownedSettings;
   };
@@ -48,6 +49,14 @@ in
       description = ''
         Top-level keys of ~/.claude/settings.json that Nix owns: the wrapper
         replaces each one at launch and leaves the rest of the file alone.
+      '';
+    };
+    claude.userPlugins = lib.mkOption {
+      type = with lib.types; attrsOf (attrsOf path);
+      default = { };
+      description = ''
+        User -> plugin name -> a Claude plugin directory that replaces that
+        plugin's for this user's Claude only.
       '';
     };
     codex.config = lib.mkOption {
