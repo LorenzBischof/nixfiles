@@ -50,11 +50,26 @@ in
       default = ".basic-memory";
       description = "Where each user's SQLite index and config live, relative to their home.";
     };
+    serverPorts = lib.mkOption {
+      type = lib.types.attrsOf lib.types.port;
+      default = { };
+      example = {
+        agent = 3003;
+      };
+      description = ''
+        User -> loopback port of a Basic Memory MCP server kept running for
+        that user's Claude sessions, which connect to it over HTTP instead of
+        each starting their own over stdio. Only that user may connect.
+      '';
+    };
   };
 
   config = lib.mkIf (agents.enable && cfg.enable) {
     my.programs.agents = {
       plugins.basic-memory = basicMemory.plugin;
+      claude.userPlugins = lib.mapAttrs (_: port: {
+        basic-memory = basicMemory.claudeHttpPlugin port;
+      }) cfg.serverPorts;
       claude.settings = {
         outputStyle = "basic-memory";
         basicMemory = hookSettings;
@@ -88,6 +103,48 @@ in
         TimeoutStartSec = "2min";
       };
     };
+    # TODO: a resumed Claude session waits for its MCP servers (T3 Code sets
+    # MCP_CONNECTION_NONBLOCKING=0), and a stdio server takes about 5.5 s of
+    # Python imports to answer (basicmachines-co/basic-memory#1731, still
+    # v1.1.0 as of 2026-12). This one is already running. It has the stdio
+    # server's command and environment and stays stateful, as Basic Memory
+    # keeps per-session state (the active project). It serves only the MCP
+    # endpoint, none of the REST API. Unlike a stdio server, it ignores a
+    # BASIC_MEMORY_HOME or BASIC_MEMORY_CONFIG_DIR set in the session; nothing
+    # here sets them. On every Basic Memory update, check
+    # that HTTP mode still serves only /mcp and the same tools as stdio, and
+    # drop this for stdio once a stdio server answers in well under a second.
+    systemd.services = lib.mapAttrs' (
+      user: port:
+      lib.nameValuePair "basic-memory-mcp-${user}" {
+        description = "Basic Memory MCP server for ${user}";
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig = {
+          User = user;
+          WorkingDirectory = "~";
+          ExecStart = "${lib.getExe basicMemory.package} mcp --transport streamable-http --host 127.0.0.1 --port ${toString port}";
+          Restart = "always";
+          # Outside the user's slice (my.services allows no Slice=), so it
+          # yields like the agents do.
+          CPUWeight = 20;
+          IOWeight = 20;
+          # One process for every session: a stdio server here grows to about
+          # 540 MB, and an OOM kill would drop them all at once.
+          MemoryMax = "4G";
+        };
+      }
+    ) cfg.serverPorts;
+    my.services = lib.mapAttrs' (
+      user: port:
+      lib.nameValuePair "basic-memory-mcp-${user}" {
+        ports = [ port ];
+        users = [ user ];
+        # As over stdio: the embedding and reranker models are fetched on
+        # first use.
+        internet = true;
+      }
+    ) cfg.serverPorts;
+
     systemd.user.timers.basic-memory-brief = {
       wantedBy = [ "timers.target" ];
       # It rebuilds only once the copy is stale (see ./plugin.nix).

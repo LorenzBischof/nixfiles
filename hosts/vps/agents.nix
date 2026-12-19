@@ -296,10 +296,12 @@ in
   # Both MCP servers run locally, so no DNS, TLS or nginx hop is needed.
   my.programs.agents = {
     enable = true;
-    # Local to this host over stdio, with no network service: the graph lives
-    # in ~agent/basic-memory and only the agents here use it. A shared server
-    # was tried and reverted (2026-11-13) for its unauthenticated REST API.
+    # Local to this host: the graph lives in ~agent/basic-memory and only the
+    # agents here use it. A tailnet server was tried and reverted (2026-11-13)
+    # for its unauthenticated REST API; this one serves only MCP. Codex and
+    # jane's sessions keep stdio.
     basicMemory.enable = true;
+    basicMemory.serverPorts.agent = 3003;
     mcpServers = {
       cooklang = {
         type = "http";

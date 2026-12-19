@@ -26,6 +26,8 @@
   # Name -> a directory with both a .claude-plugin and a .codex-plugin manifest,
   # or { claude = dir; codex = dir; } where the two differ (null leaves one out).
   plugins,
+  # See my.programs.agents.claude.userPlugins.
+  claudeUserPlugins,
   # In Claude's .mcp.json shape, for the nixos plugin. Codex gets them from
   # /etc/codex/config.toml instead, see ./default.nix.
   mcpServers,
@@ -160,10 +162,14 @@ let
   codexPluginsArg =
     hc: "plugins=${toToml (lib.recursiveUpdate codexSettings.plugins { "hc@${name}".enabled = hc; })}";
 
-  claudeArgs = lib.concatMap (dir: [
-    "--plugin-dir"
-    "${dir}"
-  ]) (lib.attrValues claudePlugins);
+  claudeArgs =
+    plugins:
+    lib.escapeShellArgs (
+      lib.concatMap (dir: [
+        "--plugin-dir"
+        "${dir}"
+      ]) (lib.attrValues plugins)
+    );
 
   pathPrefix = ''
     export PATH=${lib.makeBinPath (skillPackages ++ hcSkillPackages)}:"$PATH"
@@ -223,7 +229,19 @@ in
       # because Claude keeps a marketplace's old store path for the first launch
       # after a rebuild and drops EGM's agents (2.1.330, no upstream issue as of
       # 2026-11). Switch once it follows the new path on that launch.
-      exec ${lib.getExe claude-code} ${lib.escapeShellArgs claudeArgs} "$@"
+      ${lib.optionalString (claudeUserPlugins != { }) ''
+        case "$(id -un)" in
+        ${
+          lib.concatStrings (
+            lib.mapAttrsToList (user: overrides: ''
+              ${user}) set -- ${claudeArgs (claudePlugins // overrides)} "$@" ;;
+            '') claudeUserPlugins
+          )
+        }*) set -- ${claudeArgs claudePlugins} "$@" ;;
+        esac
+        exec ${lib.getExe claude-code} "$@"
+      ''}
+      exec ${lib.getExe claude-code} ${claudeArgs claudePlugins} "$@"
     '';
   };
 

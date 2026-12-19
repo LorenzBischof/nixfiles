@@ -182,17 +182,12 @@ let
     meta.mainProgram = "basic-memory";
   };
 
+  stdioServer = {
+    command = lib.getExe package;
+    args = [ "mcp" ];
+  };
   mcpJson =
-    extra:
-    writeText "basic-memory-mcp.json" (
-      builtins.toJSON {
-        mcpServers.basic-memory = {
-          command = lib.getExe package;
-          args = [ "mcp" ];
-        }
-        // extra;
-      }
-    );
+    server: writeText "basic-memory-mcp.json" (builtins.toJSON { mcpServers.basic-memory = server; });
 
   # From the package source, so the bm-* skills, the output style and the
   # manifests follow the MCP server's version. `--replace-fail` so a release
@@ -203,7 +198,7 @@ let
     {
       pluginDir,
       harness,
-      mcp ? { },
+      mcp ? stdioServer,
       extraSetup ? "",
     }:
     runCommand "basic-memory-${harness}-plugin" { nativeBuildInputs = [ jq ]; } ''
@@ -218,6 +213,18 @@ let
 in
 {
   inherit package refreshBrief;
+  # Claude's plugin for a user whose server already runs (see ./default.nix).
+  # The same server and plugin names, so the tools keep theirs.
+  claudeHttpPlugin =
+    port:
+    mkPlugin {
+      pluginDir = "claude-code";
+      harness = "claude";
+      mcp = {
+        type = "http";
+        url = "http://127.0.0.1:${toString port}/mcp";
+      };
+    };
   plugin = {
     claude = mkPlugin {
       pluginDir = "claude-code";
@@ -226,7 +233,9 @@ in
     codex = mkPlugin {
       pluginDir = "codex";
       harness = "codex";
-      mcp.required = true;
+      mcp = stdioServer // {
+        required = true;
+      };
       # Upstream calls it "codex"; the wrapper's cache layout and the
       # `<name>@nixos` key expect the name it is registered under.
       extraSetup = ''
