@@ -184,19 +184,18 @@ pkgs.testers.runNixOSTest {
             f"{kubectl} -n kube-system get svc kube-dns -o jsonpath='{{.spec.clusterIP}}'"
         ).strip()
 
-        def from_pod(url):
-            return machine.execute(f"{kubectl} exec probe -- wget -q -T 5 -O /dev/null {url}")[0]
+        def probe(url):
+            return f"{kubectl} exec probe -- wget -q -T 5 -O /dev/null {url}"
 
-        for name, url in [
-            ("a ClusterIP", f"http://{cluster_ip}:9153/metrics"),
-            ("the internet", "http://192.0.2.2/"),
-        ]:
-            assert from_pod(url) == 0, f"a pod cannot reach {name} ({url})"
+        # The first request can time out even after both pods report Ready.
+        machine.wait_until_succeeds(probe(f"http://{cluster_ip}:9153/metrics"), timeout=60)
+        machine.wait_until_succeeds(probe("http://192.0.2.2/"), timeout=60)
         for name, url in [
             ("a private address", "http://192.168.1.2/"),
             ("the tailnet", "http://100.64.0.2/"),
         ]:
-            assert from_pod(url) != 0, f"a pod reached {name} ({url})"
+            status, _ = machine.execute(probe(url))
+            assert status != 0, f"a pod reached {name} ({url})"
         machine.succeed("journalctl -k -g 'private-egress-refused: .*UID=1001'")
   '';
 }
