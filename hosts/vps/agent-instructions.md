@@ -53,7 +53,7 @@ A single-node k3s cluster runs here as your own rootless user service (`hosts/vp
 - Names are `*.k3s.<domain>`, `<domain>` being the one nginx serves here. Put the Gateway in namespace `ingress` and point it at Secret `wildcard-tls` there: the host issues and renews that certificate, so don't create or edit it.
 - Pod egress leaves as your own traffic, so it is filtered like yours: the internet and the resolvers on port 53, not the Oracle VCN, the tailnet or `169.254.169.254`. Refusals: `journalctl -k -g private-egress-refused`. Don't work around these; if an experiment needs one of those addresses, say so.
 - A pod cannot listen on a port a service on this host uses — 80 and 443 among them — even inside its own network namespace: the bind fails with `EPERM`. The list is `systemctl show user-$(id -u).slice -p SocketBindDeny`. Give such an image another port (most take a flag or an env var) rather than working around it.
-- The cluster is capped at 6G, within your own 16G. Past it pods are OOM-killed, not evicted; that is the cap, not a bug.
+- The cluster is capped at 6G. Past it pods are OOM-killed, not evicted; that is the cap, not a bug.
 
 ## Changing a repository
 

@@ -66,10 +66,12 @@ in
       Restart = "always";
       RestartSec = "2s";
       TimeoutStartSec = 0;
-      # Within the agents' 16G (agents.nix), so a runaway experiment hits
-      # this rather than the agents' own sessions. Kubelet doesn't see it:
-      # past it, pods are OOM-killed rather than evicted.
+      # So a runaway experiment hits this rather than the agents' own
+      # sessions. Kubelet doesn't see it: past it, pods are OOM-killed rather
+      # than evicted.
       MemoryMax = "6G";
+      # Agents' experiments, as low as the agents themselves (agents.nix).
+      CPUWeight = 10;
     };
   };
 
