@@ -157,6 +157,27 @@ in
         See {option}`randomizedDelaySec` for configuring the randomized delay.
       '';
     };
+    maxLoad = lib.mkOption {
+      type = lib.types.nullOr lib.types.number;
+      default = 0.5;
+      example = null;
+      description = ''
+        Defer a pending upgrade while the 5-minute load average per CPU is
+        above this, so a switch, and the service restarts it brings, waits
+        for a quiet moment; a later timer run tries again. `null` upgrades
+        however busy the system is.
+      '';
+    };
+    maxDeferral = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 24 * 60 * 60;
+      description = ''
+        Seconds a pending upgrade may be deferred by {option}`maxLoad`,
+        counted from the first run that found the system busy. Past it the
+        upgrade goes ahead however busy the system is, so steady load can't
+        hold upgrades off for good.
+      '';
+    };
     persistent = lib.mkOption {
       default = true;
       type = lib.types.bool;
@@ -217,6 +238,8 @@ in
         environment.NIX_REMOTE = "daemon";
 
         serviceConfig = {
+          # Holds busy-since, when the load first deferred a pending upgrade.
+          StateDirectory = "nixos-upgrade";
           CPUSchedulingPolicy = "idle";
           IOSchedulingClass = "idle";
 
@@ -236,6 +259,7 @@ in
           #   4  GitHub unreachable / rate-limited
           #   5  rolled back, or running a `nixos-rebuild test` build
           #   6  main's build for this host is not fully in the binary cache yet
+          #   7  the system is busy (load above maxLoad), for up to maxDeferral
           # 255  main failed to evaluate, or the binary cache is unreachable
           # systemd treats 1..254 as "skipped" and 255 as "failed". (A battery
           # skip is handled by ConditionACPower below, which stops the unit
@@ -264,6 +288,10 @@ in
             fi
             compare="$(${pkgs.curl}/bin/curl -s "https://api.github.com/repos/lorenzbischof/nixfiles/compare/HEAD...${rev}")"
             status="$(${pkgs.jq}/bin/jq -r .status <<< "$compare")"
+            busySince=/var/lib/nixos-upgrade/busy-since
+            if [ "$status" != "behind" ] && [ "$status" != "diverged" ]; then
+                ${pkgs.coreutils}/bin/rm -f "$busySince"
+            fi
             if [ "$status" = "behind" ] || [ "$status" = "diverged" ]; then
                 head="$(${pkgs.jq}/bin/jq -r .base_commit.sha <<< "$compare")"
                 # CI caches the runtime closure of the revisionless toplevel. The
@@ -288,6 +316,20 @@ in
                     echo "Build of $head is not fully in the binary cache yet. Waiting."
                     exit 6
                 fi
+                ${lib.optionalString (cfg.maxLoad != null) ''
+                  read -r _ load _ < /proc/loadavg
+                  cpus="$(${pkgs.coreutils}/bin/nproc)"
+                  if ${pkgs.gawk}/bin/awk -v l="$load" -v c="$cpus" 'BEGIN { exit !(l > c * ${toString cfg.maxLoad}) }'; then
+                      [ -e "$busySince" ] || ${pkgs.coreutils}/bin/touch "$busySince"
+                      deferred=$(( $(${pkgs.coreutils}/bin/date +%s) - $(${pkgs.coreutils}/bin/stat -c %Y "$busySince") ))
+                      if [ "$deferred" -lt ${toString cfg.maxDeferral} ]; then
+                          echo "System busy (5-minute load $load on $cpus CPUs). Deferring the upgrade."
+                          exit 7
+                      fi
+                      echo "System busy, but the upgrade has waited ''${deferred}s. Going ahead."
+                  fi
+                  ${pkgs.coreutils}/bin/rm -f "$busySince"
+                ''}
                 echo "Commit ${rev} is $status relative to the default branch. Updating..."
             elif [ "$status" = "ahead" ]; then
                 echo "Commit ${rev} is ahead of the default branch. Did you merge your PR?"

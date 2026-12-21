@@ -86,6 +86,8 @@ BarModule {
             return "Paused after a rollback or test build. Switch forward to resume.";
         case 6:
             return "Main is newer. Waiting for its build in the binary cache.";
+        case 7:
+            return "System busy. Upgrading once the load settles.";
         default:
             return "Up to date";
         }
@@ -114,6 +116,8 @@ BarModule {
             return "Paused";
         case 6:
             return "Awaiting cache";
+        case 7:
+            return "System busy";
         default:
             return "Up to date";
         }
