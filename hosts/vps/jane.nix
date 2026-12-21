@@ -23,12 +23,6 @@ in
   my.services.galaxus-mcp.users = [ "jane" ];
   my.services.cooklang-mcp.users = [ "jane" ];
 
-  systemd.slices."user-${toString uid}".sliceConfig = {
-    # The agent's slice leaves room for it (agents.nix).
-    MemoryHigh = "3G";
-    MemoryMax = "4G";
-    TasksMax = 4096;
-    CPUWeight = 20;
-    IOWeight = 20;
-  };
+  # Like the agent's (agents.nix).
+  systemd.slices."user-${toString uid}".sliceConfig.TasksMax = 4096;
 }

@@ -22,10 +22,14 @@ let
     t3code = {
       user = "agent";
       port = 3773;
+      # Memory it keeps under pressure, in MiB: it uses 2-4G.
+      memoryLow = 3072;
     };
     t3code-jane = {
       user = "jane";
       port = 3774;
+      # It uses about 0.5G.
+      memoryLow = 1024;
     };
   };
   ports = lib.mapAttrsToList (_: s: s.port) servers;
@@ -37,6 +41,7 @@ let
     ++ lib.concatMap (s: s.ports or [ ]) (lib.attrValues config.my.services)
   );
   tcp = map (p: "tcp:${toString p}");
+  mib = n: "${toString n}M";
 in
 {
   config = {
@@ -86,8 +91,22 @@ in
         # So no other account can plant fixed paths (/tmp/claude-UID, …) for
         # the tools it starts.
         PrivateTmp = true;
+        # The server keeps answering however hard its agents work
+        # (../agents.nix): under memory pressure the kernel reclaims
+        # everything else first, and the OOM killer takes anything else of
+        # its user first (100 is the lowest a user manager allows). memory.low
+        # protects a cgroup only as far as its parents are protected, so they
+        # get it too (below).
+        MemoryLow = mib s.memoryLow;
+        OOMScoreAdjust = 100;
       };
     }) servers;
+
+    # The same unit in every user's manager, bounded by the manager's own.
+    systemd.user.slices.app = {
+      overrideStrategy = "asDropin";
+      sliceConfig.MemoryLow = "infinity";
+    };
 
     networking.firewall.interfaces."tailscale0".allowedTCPPorts = ports;
     my.homelab.ports = ports;
@@ -97,13 +116,34 @@ in
     # outside the agent's slice, so it is kept off the other T3 ports too.
     # Accepted: other loopback ports, and Nix builds.
     systemd.slices = lib.mkMerge (
-      lib.mapAttrsToList (_: s: {
+      [
+        {
+          # The rest of each server's memory.low chain: user.slice for all of
+          # them, and each user's slice and manager.
+          user = {
+            overrideStrategy = "asDropin";
+            sliceConfig.MemoryLow = mib (lib.foldl' (a: s: a + s.memoryLow) 0 (lib.attrValues servers));
+          };
+        }
+      ]
+      ++ lib.mapAttrsToList (_: s: {
         "user-${toString config.users.users.${s.user}.uid}" = {
           overrideStrategy = "asDropin";
-          sliceConfig.SocketBindDeny = tcp (lib.remove s.port servicePorts);
+          sliceConfig = {
+            SocketBindDeny = tcp (lib.remove s.port servicePorts);
+            MemoryLow = mib s.memoryLow;
+          };
         };
       }) servers
     );
-    systemd.services.ovis.serviceConfig.SocketBindDeny = tcp (lib.remove servers.t3code.port ports);
+    systemd.services = lib.mkMerge (
+      [ { ovis.serviceConfig.SocketBindDeny = tcp (lib.remove servers.t3code.port ports); } ]
+      ++ lib.mapAttrsToList (_: s: {
+        "user@${toString config.users.users.${s.user}.uid}" = {
+          overrideStrategy = "asDropin";
+          serviceConfig.MemoryLow = mib s.memoryLow;
+        };
+      }) servers
+    );
   };
 }

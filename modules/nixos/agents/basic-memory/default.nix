@@ -133,10 +133,6 @@ in
           WorkingDirectory = "~";
           ExecStart = "${lib.getExe basicMemory.package} mcp --transport streamable-http --host 127.0.0.1 --port ${toString port}";
           Restart = "always";
-          # Outside the user's slice (my.services allows no Slice=), so it
-          # yields like the agents do.
-          CPUWeight = 20;
-          IOWeight = 20;
           # One process for every session: a stdio server here grows to about
           # 540 MB, and an OOM kill would drop them all at once.
           MemoryMax = "4G";
