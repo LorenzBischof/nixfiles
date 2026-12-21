@@ -10,7 +10,9 @@ import Quickshell.Io
 //
 // A left click opens a dropdown (AutoUpgradeMenu.qml) with the deployed
 // commit, its generation and the last check, a switch for the timer, and a
-// row to upgrade now.
+// row to upgrade now. Where upgrades are staged for the next boot
+// (Config.upgradeStages), it also says when one is ready and has a row that
+// switches to it.
 BarModule {
     id: root
 
@@ -29,6 +31,24 @@ BarModule {
     readonly property bool failed: !["success", "exec-condition"].includes(root.unit?.result ?? "success")
     readonly property var condition: root.unit?.condition ?? null
 
+    // The switch to a staged upgrade, started from the dropdown.
+    readonly property var switchUnit: switchWatch.current
+    readonly property bool switching: root.switchUnit?.active === "activating"
+    readonly property bool switchFailed: (root.switchUnit?.result ?? "success") !== "success"
+    // From Config.upgradeStaged: asked again whenever either unit reports,
+    // since those move the links, and on each opening, for a switch by hand.
+    property bool staged: false
+
+    onUnitChanged: root.refreshStaged()
+    onSwitchUnitChanged: root.refreshStaged()
+
+    function refreshStaged(): void {
+        if (!Config.upgradeStages)
+            return;
+        stagedQuery.running = false;
+        stagedQuery.running = true;
+    }
+
     // What the dropdown shows beyond the unit, from Config.upgradeInfo. Kept
     // across openings, so a reopened panel shows the last answer while the
     // next one is fetched rather than a blank.
@@ -39,10 +59,12 @@ BarModule {
     text: {
         if (root.unit === null)
             return "󰨹";
-        if (root.upgrading)
+        if (root.upgrading || root.switching)
             return "󰅢";
-        if (root.failed)
+        if (root.failed || root.switchFailed)
             return "󰧠";
+        if (root.staged)
+            return "󰏕";
         // Not upgrading on its own: timer stopped, unit not loaded, paused, or
         // deployed from a commit main doesn't have. The colour and tooltip tell them apart.
         if (root.unit.load !== "loaded" || !root.scheduled || [2, 3, 5].includes(root.condition))
@@ -52,9 +74,9 @@ BarModule {
     textColor: {
         if (root.unit === null || root.unit.load !== "loaded")
             return Config.subtle;
-        if (root.upgrading)
+        if (root.upgrading || root.switching || root.staged)
             return Config.ok;
-        if (root.failed)
+        if (root.failed || root.switchFailed)
             return Config.alert;
         // Switched off or paused is a choice someone made; an unmerged or
         // unpushed commit is something to act on.
@@ -71,8 +93,14 @@ BarModule {
             return "Auto-upgrade off: deployed from a dirty tree";
         if (root.running)
             return root.condition === null ? "Checking for an upgrade" : "Upgrading";
+        if (root.switching)
+            return "Switching to the staged upgrade";
         if (root.failed)
             return "Last auto-upgrade failed: journalctl -u nixos-upgrade";
+        if (root.switchFailed)
+            return "Last switch failed: journalctl -u nixos-upgrade-switch";
+        if (root.staged)
+            return "Upgrade ready. Switch from the menu, or reboot.";
         if (!root.scheduled)
             return "Auto-upgrade switched off until the next switch or reboot";
         switch (root.condition) {
@@ -101,8 +129,14 @@ BarModule {
             return "Off: dirty tree";
         if (root.running)
             return root.upgrading ? "Upgrading" : "Checking";
+        if (root.switching)
+            return "Switching";
         if (root.failed)
             return "Last upgrade failed";
+        if (root.switchFailed)
+            return "Last switch failed";
+        if (root.staged)
+            return "Upgrade ready";
         if (!root.scheduled)
             return "Switched off";
         switch (root.condition) {
@@ -136,8 +170,12 @@ BarModule {
             scheduled: root.scheduled
             canSchedule: root.timer?.load === "loaded" && !schedule.running
             info: root.info
+            stages: Config.upgradeStages
+            staged: root.staged
+            switching: root.switching
 
             onUpgradeNow: start.running = true
+            onSwitchNow: switchStart.running = true
             // The verb is fixed at the click, not by a binding a queued
             // start would read later.
             onToggleSchedule: schedule.exec([Config.systemctl, root.scheduled ? "stop" : "start", "--no-ask-password", "nixos-upgrade.timer"])
@@ -151,8 +189,10 @@ BarModule {
     // Read on each opening, and again when a run ends under an open panel,
     // since that is when the check time, and after an upgrade the whole
     // deployment, moves.
-    onDropdownOpenChanged: if (root.dropdownOpen)
-        root.refreshInfo()
+    onDropdownOpenChanged: if (root.dropdownOpen) {
+        root.refreshInfo();
+        root.refreshStaged();
+    }
     onRunningChanged: if (!root.running && root.dropdownOpen)
         root.refreshInfo()
 
@@ -189,13 +229,29 @@ BarModule {
     }
 
     Process {
+        id: switchStart
+
+        command: [Config.systemctl, "start", "--no-block", "--no-ask-password", "nixos-upgrade-switch.service"]
+    }
+
+    Process {
         id: schedule
+    }
+
+    Process {
+        id: stagedQuery
+
+        command: [Config.upgradeStaged]
+
+        stdout: StdioCollector {
+            onStreamFinished: root.staged = this.text.trim() === "true"
+        }
     }
 
     // Breathes while an upgrade is going, as AutoDictate does while it
     // records, and eases back to full when it ends.
     SequentialAnimation on opacity {
-        running: root.upgrading
+        running: root.upgrading || root.switching
         loops: Animation.Infinite
 
         NumberAnimation {
@@ -229,6 +285,14 @@ BarModule {
         bus: "system"
         unit: "nixos-upgrade.service"
         watching: Config.autoUpgrade
+    }
+
+    UnitWatch {
+        id: switchWatch
+
+        bus: "system"
+        unit: "nixos-upgrade-switch.service"
+        watching: Config.autoUpgrade && Config.upgradeStages
     }
 
     UnitWatch {

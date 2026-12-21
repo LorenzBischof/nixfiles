@@ -286,7 +286,21 @@ in
                 echo "Running a build that is no generation (nixos-rebuild test). Skipping until a manual switch."
                 exit 5
             fi
-            compare="$(${pkgs.curl}/bin/curl -s "https://api.github.com/repos/lorenzbischof/nixfiles/compare/HEAD...${rev}")"
+            ${
+              if cfg.operation == "boot" then
+                ''
+                  # What the next boot brings is the profile (the newest
+                  # generation, as checked above), not the running system, so
+                  # compare that: once main is staged, nothing is left to do
+                  # until a switch or reboot applies it.
+                  deployed="$("$profiles/system/sw/bin/nixos-version" --configuration-revision)"
+                ''
+              else
+                ''
+                  deployed=${lib.escapeShellArg rev}
+                ''
+            }
+            compare="$(${pkgs.curl}/bin/curl -s "https://api.github.com/repos/lorenzbischof/nixfiles/compare/HEAD...$deployed")"
             status="$(${pkgs.jq}/bin/jq -r .status <<< "$compare")"
             busySince=/var/lib/nixos-upgrade/busy-since
             if [ "$status" != "behind" ] && [ "$status" != "diverged" ]; then
@@ -330,15 +344,15 @@ in
                   fi
                   ${pkgs.coreutils}/bin/rm -f "$busySince"
                 ''}
-                echo "Commit ${rev} is $status relative to the default branch. Updating..."
+                echo "Commit $deployed is $status relative to the default branch. Updating..."
             elif [ "$status" = "ahead" ]; then
-                echo "Commit ${rev} is ahead of the default branch. Did you merge your PR?"
+                echo "Commit $deployed is ahead of the default branch. Did you merge your PR?"
                 exit 2
             elif [ "$status" = "identical" ]; then
                 echo "Already up to date. Skipping."
                 exit 1
             elif [ "$status" = "404" ]; then
-                echo "Commit ${rev} does not exist on remote. Did you push your changes?"
+                echo "Commit $deployed does not exist on remote. Did you push your changes?"
                 exit 3
             else
                 echo "Did not receive a response. Maybe you are rate-limited?"
