@@ -85,7 +85,7 @@ jobs:
           sudo mkswap --file /ci-swapfile --size 16G
           sudo swapon /ci-swapfile
           free -h
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           # We set our custom GitHub token for any private flake inputs we might have
           github_access_token: ${{ secrets.GH_TOKEN }}
@@ -280,7 +280,7 @@ jobs:
       - uses: wimpysworld/nothing-but-nix@b2574ec1cf1462bee0a34de0fb6ff11ad3c43cb2 # v12
         with:
           hatchet-protocol: holster
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           github_access_token: ${{ secrets.GH_TOKEN }}
           extra_nix_config: |
@@ -450,7 +450,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - name: Analyze build with Claude Code
         id: claude
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           # Claude pushes the fix, so it needs the
           # write GITHUB_TOKEN in-shell anyway — no point isolating a read-only
