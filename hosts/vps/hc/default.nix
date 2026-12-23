@@ -104,7 +104,6 @@ in
 
   # The helper roles as hc templates (`hc run bug-reviewer "…"`), linked one by
   # one so the folder stays writable for templates still being tried out.
-  # Agents outside hc read them as briefs.
   systemd.tmpfiles.rules = [
     "d /home/${user}/.config/herdr-core 0755 ${user} ${group} -"
     "d /home/${user}/.config/herdr-core/templates 0755 ${user} ${group} -"
