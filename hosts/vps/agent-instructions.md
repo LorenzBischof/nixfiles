@@ -23,6 +23,10 @@ Some steps below start a separate agent (its own task and worktree, outliving yo
 
 For anything on the web, from finding a product to checking a page you built, use T3 Code's browser, the `preview_*` tools. It also reaches this host's ports, so use it to show the user a page served here.
 
+## Server resources
+
+This host's CPU, memory and disk are small and shared with other sessions; a job that exhausts them slows or kills the rest. Before starting something heavy, check whether the host is already busy (`uptime`, `free -h`, `df -h /`), and if it is, make the job lighter, run it elsewhere, or wait. Delete the large files you create once nothing needs them anymore, including `nix build` result links, which keep their store paths from being garbage-collected (`--no-link` avoids them).
+
 ## x86_64 and KVM
 
 This host is aarch64 without KVM. For a test that needs either (a NixOS VM test, an x86_64 build), start a throwaway x86_64 machine with KVM on GitHub Actions:
