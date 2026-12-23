@@ -17,7 +17,7 @@ Before working around a limitation, find where it comes from. If it comes from a
 
 ## Starting other agents
 
-Some steps below start a separate agent (its own task and worktree, outliving you and followed by the user), a helper (role brief in `~/.config/herdr-core/templates/ROLE.md`, reports back to you) or a background command; start them the way your front end provides.
+Some steps below start a separate agent (its own task and worktree, outliving you and followed by the user), a helper (an agent with a role brief, such as `bug-reviewer`, that reports back to you) or a background command; start them the way your front end provides.
 
 ## Browsing
 
