@@ -15,6 +15,15 @@
         telemetry = false;
         updates.mode = "off";
       };
+      # Defaults, not locks: a project can still override them in Settings.
+      settings = {
+        # The default, "static", names worktree branches t3/<slug>. "semantic"
+        # has the branch-name model pick a type prefix (feat/, fix/, chore/…).
+        branchNamingMode = {
+          value = "semantic";
+          locked = false;
+        };
+      };
     };
   };
 }
