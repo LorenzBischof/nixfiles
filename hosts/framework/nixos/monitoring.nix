@@ -4,5 +4,6 @@
   my.monitoring.client = {
     enable = true;
     mode = "push";
+    logs.enable = true;
   };
 }

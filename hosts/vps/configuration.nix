@@ -17,6 +17,7 @@
     ./jane.nix
     ./k3s.nix
     ./k3s-ingress.nix
+    ./observability.nix
     ./hc
     ./t3code
     ../../modules/nixos
