@@ -6,6 +6,21 @@
   ...
 }:
 let
+  # The helper roles (./roles), as Claude subagents and Codex agent roles.
+  # Codex keeps its own model, as the briefs name Claude's.
+  roles = map (
+    file:
+    let
+      m = builtins.match "---\nname: ([^\n]*)\ndescription: ([^\n]*)\nmodel: [^\n]*\n---\n(.*)" (
+        builtins.readFile file
+      );
+    in
+    {
+      name = builtins.elemAt m 0;
+      description = builtins.elemAt m 1;
+      developer_instructions = builtins.elemAt m 2;
+    }
+  ) (lib.filesystem.listFilesRecursive ./roles);
   # A normal login user, not a system user: T3 Code and k3s need a lingering
   # user manager to run under. Not lbischof, whose passwordless
   # sudo would hand every agent root.
@@ -352,6 +367,25 @@ in
       approvals_reviewer = "auto_review";
       approval_policy = "on-request";
       sandbox_mode = "workspace-write";
+      agents = lib.listToAttrs (
+        map (role: {
+          inherit (role) name;
+          value = {
+            inherit (role) description;
+            config_file = "${(pkgs.formats.toml { }).generate "${role.name}.toml" role}";
+          };
+        }) roles
+      );
+    };
+    # Claude namespaces a plugin's agents, so these are `roles:bug-reviewer`.
+    plugins.roles = {
+      claude = pkgs.runCommand "roles-plugin" { } ''
+        mkdir -p $out/.claude-plugin
+        cp -r ${./roles} $out/agents
+        echo '{"name":"roles","version":"0.0.0","description":"Helper agents from nixfiles"}' \
+          > $out/.claude-plugin/plugin.json
+      '';
+      codex = null;
     };
   };
 
