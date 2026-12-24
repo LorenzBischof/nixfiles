@@ -282,7 +282,7 @@ in
     ];
   };
 
-  # The agents are most of what this box (4 cores, 23G, no swap) is for, so
+  # The agents are most of what this box (4 cores, 23G) is for, so
   # they get all of it, at the lowest priority: what a thread starts may use
   # every core and all memory the rest leaves free, and yields to the rest.
   # Caps throttled the slice until hc and T3 stopped answering. T3 runs each
@@ -306,9 +306,25 @@ in
     overrideStrategy = "asDropin";
     sliceConfig.MemoryLow = "4G";
   };
-  # Without swap, a runaway would otherwise make the kernel thrash on code
-  # pages, stalling every service, before the OOM killer acts: with MGLRU,
-  # it kills instead once it would evict what was used in the last second.
+  # Compressed swap gives the kernel somewhere to put cold anonymous pages
+  # before it has to kill. With swap, T3 also sets MemoryHigh on its agents'
+  # slice (about 6G below RAM, 2G below its MemoryMax), throttling all agents
+  # together while reclaim moves their pages to zram. Once zram is full that
+  # throttle can only stall them, so zram may hold as much as RAM: its
+  # compressed pages fill RAM first and the OOM killer takes an agent.
+  zramSwap = {
+    enable = true;
+    memoryPercent = 100;
+  };
+  # Reclaim cold anonymous pages into zram before code and file pages, and
+  # without read-ahead, which only adds latency on a RAM-backed device.
+  boot.kernel.sysctl = {
+    "vm.swappiness" = 180;
+    "vm.page-cluster" = 0;
+  };
+  # A runaway would otherwise make the kernel thrash on code pages, stalling
+  # every service, before the OOM killer acts: with MGLRU, it kills instead
+  # once it would evict what was used in the last second.
   systemd.tmpfiles.settings.lru-gen."/sys/kernel/mm/lru_gen/min_ttl_ms".w.argument = "1000";
 
   # Both MCP servers run locally, so no DNS, TLS or nginx hop is needed.
