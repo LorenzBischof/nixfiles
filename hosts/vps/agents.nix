@@ -286,10 +286,10 @@ in
   # they get all of it, at the lowest priority: what a thread starts may use
   # every core and all memory the rest leaves free, and yields to the rest.
   # Caps throttled the slice until hc and T3 stopped answering. T3 runs each
-  # thread in a scope at CPU weight 10 and oom_score_adj 800, so the OOM
-  # killer takes an agent first. Chromium and k3s (./k3s.nix) escape those
-  # scopes and are lowered too; services an agent starts itself with
-  # `systemd-run --user` are not.
+  # thread at an equal share of a slice at CPU weight 10, with oom_score_adj
+  # 800, so the OOM killer takes an agent first. Chromium and k3s (./k3s.nix)
+  # leave that slice and are lowered too; services an agent starts itself
+  # with `systemd-run --user` are not.
   # Against fork bombs.
   systemd.slices."user-${toString uid}".sliceConfig.TasksMax = 4096;
   # Chromium moves itself into a scope of its own.
