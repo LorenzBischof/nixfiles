@@ -25,7 +25,7 @@ For anything on the web, from finding a product to checking a page you built, us
 
 ## Server resources
 
-This host's CPU, memory and disk are small and shared with other sessions; a job that exhausts them slows or kills the rest. Before starting something heavy, check whether the host is already busy (`uptime`, `free -h`, `df -h /`), and if it is, make the job lighter, run it elsewhere, or wait. Delete the large files you create once nothing needs them anymore, including `nix build` result links, which keep their store paths from being garbage-collected (`--no-link` avoids them).
+This host is shared with other sessions. Before something heavy, check what's free: `available` in `free -h`, `df -h /`, and `some avg60` in `/proc/pressure/cpu`, the share of time work waited for CPU (load average is always high here and means little). Size the job to fit: on a contended CPU, more parallel jobs add memory, not speed. Delete the large files you create once nothing needs them anymore, including `nix build` result links, which keep their store paths from being garbage-collected (`--no-link` avoids them).
 
 ## x86_64 and KVM
 
