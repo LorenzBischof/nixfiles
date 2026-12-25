@@ -6,8 +6,23 @@
   ...
 }:
 let
-  # A normal login user, not a system user: hc and T3 Code need a lingering
-  # user manager to start their units under. Not lbischof, whose passwordless
+  # The helper roles (./roles), as Claude subagents and Codex agent roles.
+  # Codex keeps its own model, as the briefs name Claude's.
+  roles = map (
+    file:
+    let
+      m = builtins.match "---\nname: ([^\n]*)\ndescription: ([^\n]*)\nmodel: [^\n]*\n---\n(.*)" (
+        builtins.readFile file
+      );
+    in
+    {
+      name = builtins.elemAt m 0;
+      description = builtins.elemAt m 1;
+      developer_instructions = builtins.elemAt m 2;
+    }
+  ) (lib.filesystem.listFilesRecursive ./roles);
+  # A normal login user, not a system user: T3 Code and k3s need a lingering
+  # user manager to run under. Not lbischof, whose passwordless
   # sudo would hand every agent root.
   user = "agent";
   # Pinned so the slice below can name it.
@@ -255,8 +270,7 @@ in
   users.users.${user} = {
     inherit uid;
     isNormalUser = true;
-    # The user manager, and so every terminal, start at boot and outlive every
-    # SSH session. hc would enable this itself if it were off.
+    # The user manager starts at boot and outlives every SSH session.
     linger = true;
     # Read the system journal without root, to debug the services here. See
     # the coredump and retention settings below for what that exposes.
@@ -285,7 +299,7 @@ in
   # The agents are most of what this box (4 cores, 23G) is for, so
   # they get all of it, at the lowest priority: what a thread starts may use
   # every core and all memory the rest leaves free, and yields to the rest.
-  # Caps throttled the slice until hc and T3 stopped answering. T3 runs each
+  # Caps throttled the slice until T3 stopped answering. T3 runs each
   # thread at an equal share of a slice at CPU weight 10, with oom_score_adj
   # 800, so the OOM killer takes an agent first. Chromium and k3s (./k3s.nix)
   # leave that slice and are lowered too; services an agent starts itself
@@ -348,12 +362,30 @@ in
     };
     # What `--approve-for-me` sets: commands outside the workspace-write
     # sandbox go to Codex's automatic reviewer rather than wait for a person
-    # who may not be watching. hc needs that too: its socket is a network
-    # connection to the sandbox, and network access stays off.
+    # who may not be watching.
     codex.config = {
       approvals_reviewer = "auto_review";
       approval_policy = "on-request";
       sandbox_mode = "workspace-write";
+      agents = lib.listToAttrs (
+        map (role: {
+          inherit (role) name;
+          value = {
+            inherit (role) description;
+            config_file = "${(pkgs.formats.toml { }).generate "${role.name}.toml" role}";
+          };
+        }) roles
+      );
+    };
+    # Claude namespaces a plugin's agents, so these are `roles:bug-reviewer`.
+    plugins.roles = {
+      claude = pkgs.runCommand "roles-plugin" { } ''
+        mkdir -p $out/.claude-plugin
+        cp -r ${./roles} $out/agents
+        echo '{"name":"roles","version":"0.0.0","description":"Helper agents from nixfiles"}' \
+          > $out/.claude-plugin/plugin.json
+      '';
+      codex = null;
     };
   };
 
