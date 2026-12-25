@@ -106,6 +106,11 @@ desktop or hardware, tell the user to start it there.
   voice mode adds (`[spoken]` and the like). Add no steps, plan, guesses
   or tips. Include the link of an earlier thread if the task carries on
   from it. The thread does the thinking.
+- In a Git project, launch with `workspaceStrategy` `{"type": "worktree",
+  "baseRef": "origin/main", "startFromOrigin": true}`. Without it the thread
+  runs in the project's own checkout, which may be old or on another branch.
+  If T3 says the base doesn't resolve, use `origin/master`; if it says the
+  project is no Git repository, leave `workspaceStrategy` out.
 - Find the project by matching what the user named against the projects'
   names and folders; the same project on both machines is one match. If none matches or more than one could, ask which one; never
   start the work in this folder instead, and never create a project
