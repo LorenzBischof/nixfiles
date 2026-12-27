@@ -398,9 +398,5 @@ in
     "L+ /home/${user}/.config/git/config - - - - ${gitConfig}"
     "L+ /home/${user}/CLAUDE.md - - - - ${agentInstructions}"
     "L+ /home/${user}/.codex/AGENTS.md - - - - ${agentInstructions}"
-    # The bern-3d token's hand-made setup from 2026-12-27, which would override
-    # the config above. Drop both once deployed.
-    "r /home/${user}/.gitconfig"
-    "R /home/${user}/.config/agent-tokens"
   ];
 }
