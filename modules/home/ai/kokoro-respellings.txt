@@ -1,0 +1,35 @@
+# How the voice says a word, and its plural: "word: other words" said as
+# those are, or "word: /phonemes/" in misaki's alphabet, a character a
+# phoneme (the model's lexicon-us-en.txt has "finish f ˈ ɪ n ə ʃ"). These
+# win over Kokoro's lexicon, so a word it says wrongly is fixed here too.
+# A word the voice drops is logged as "not in the voice's lexicon".
+# Acronyms in capitals ("PR") are spelled out without an entry here.
+
+config: con fig
+github: git hub
+gitlab: git lab
+homelab: home lab
+json: jay son
+kubernetes: /kˌubəɹnˈɛtiz/
+nixfiles: nix files
+nixos: nix o s
+nixpkgs: nix packages
+pipewire: pipe wire
+readme: read me
+sudo: sue dough
+systemd: system d
+tailnet: tail net
+tailscale: tail scale
+todo: to do
+toml: tom l
+wifi: why fie
+worktree: work tree
+yaml: yam l
+
+# Acronyms the lexicon reads as words, or written in lower case
+gh: g h
+id: i d
+jq: j q
+os: o s
+ssh: s s h
+vps: v p s

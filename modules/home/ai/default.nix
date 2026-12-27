@@ -98,10 +98,24 @@ let
   # third of its length (2026-12-10), so the next sentence is ready before the
   # one playing ends; Piper's lessac, the voice before it, was 15x faster but
   # flat. The int8 pack is 4x slower on this CPU than this fp32 one.
-  kokoroVoice = pkgs.fetchzip {
+  kokoroModel = pkgs.fetchzip {
     url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2";
     hash = "sha256-HKrjB25Dqlu7p000Js6S6+y32h/dDEjn7vQqWnCU74E=";
   };
+
+  # TODO: sherpa-onnx 2 drops, unsaid, a word its Kokoro lexicon lacks, and
+  # the model's lacks inflections ("finishes"); espeak-ng, the fallback, went
+  # for its GPL (k2-fsa/sherpa-onnx#3731). lexicon-extra.txt adds them, and
+  # kokoro-respellings.txt. Drop the inflections once sherpa-onnx derives
+  # them or ships a lexicon with them: k2-fsa/sherpa-onnx#4247, open as of
+  # 2026-12.
+  kokoroVoice = pkgs.runCommand "kokoro-voice" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    mkdir $out
+    ln -s ${kokoroModel}/* $out/
+    python3 ${./kokoro-lexicon.py} ${kokoroModel}/lexicon-us-en.txt \
+      ${pkgs.scowl}/share/dict/wamerican.80 ${./kokoro-respellings.txt} \
+      $out/lexicon-extra.txt
+  '';
 
   t3VoiceLogin = pkgs.writers.writePython3Bin "t3-voice-login" {
     flakeIgnore = [
@@ -131,6 +145,7 @@ let
   autoDictate = pkgs.writers.writePython3Bin "auto-dictate" {
     libraries = with pkgs.python3Packages; [
       langid
+      num2words # numbers read aloud: Kokoro's lexicon has no digits
       numpy
       onnxruntime
       sherpa-onnx
