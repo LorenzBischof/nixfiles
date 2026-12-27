@@ -61,8 +61,8 @@ would be read aloud.
 
 While the --phone-link file exists, the call is heard rather than the microphone, and
 replies and cues go into it. Everything said goes to the latest coordinator
-thread, nothing is typed, and the bar's switches in PHONE_SWITCHES are
-overridden.
+thread (with --linked-coordinator, on the linked machine), nothing is typed,
+and the bar's switches in PHONE_SWITCHES are overridden.
 When --local-dictation is set, the microphone opens only while that directory
 exists, independently of whether the call is enabled.
 
@@ -381,7 +381,7 @@ p.add_argument(
 p.add_argument(
     "--linked-coordinator",
     action="store_true",
-    help="find the coordinator on a linked T3 environment",
+    help="on the phone link, talk to the coordinator on a linked T3 environment",
 )
 p.add_argument("--tts", help="directory of the Kokoro model that reads replies")
 p.add_argument("--t3-token", help="file t3-voice-login saved the T3 login in")
@@ -2228,11 +2228,13 @@ class Voice:
         return phone or name is None or name.partition(" / ")[0] == self.project
 
     def phone_thread(self):
-        """Resolve the latest top-level thread when a phone command is ready."""
+        """Resolve the latest top-level thread when a phone command is ready.
+        Settling a thread counts as an update, so an unsettled one goes
+        first."""
         try:
             latest = max(
                 (t for t in self.threads(complete=True) if not t.get("parentThreadId")),
-                key=lambda t: t["updatedAt"],
+                key=lambda t: (not t.get("settled"), t["updatedAt"]),
                 default=None,
             )
             if latest is None:
@@ -2380,37 +2382,36 @@ class Voice:
 
     def find(self, name):
         """The one thread the T3 window title "project / thread title"
-        names, and its status. The title names neither machine nor thread
-        id, so a title that more than one thread has, on one machine or
-        several, is refused rather than one guessed, as is any lookup a
-        machine did not answer: the message could steer an agent not on
-        screen."""
+        names, on whichever machine, and its status. Settled threads count
+        only if no unsettled one has the title; T3 lists no archived ones.
+        The title names neither machine nor thread id, so a title that more
+        than one of these has, on one machine or several, is refused rather
+        than one guessed, as is any lookup a machine did not answer: the
+        message could steer an agent not on screen."""
         project, _, title = name.partition(" / ")
         named = [t for t in self.threads(project, title) if t["title"] == title]
         if not named:
             raise T3Error(f"no thread called {title!r} in {project}")
+        named = [t for t in named if not t.get("settled")] or named
         if len(named) > 1:
+            machines = " and ".join(dict.fromkeys(t["machine"] for t in named))
             raise T3Error(
-                f"{len(named)} threads called {title!r} in {project}: rename one"
+                f"{len(named)} threads called {title!r} in {project}, "
+                f"on {machines}: rename one"
             )
         thread = named[0]
-        if project == self.project and not thread["isCoordinatorProject"]:
-            # T3's own server on this machine may keep a stale coordinator
-            # project of the same title.
-            raise T3Error("open a coordinator thread on its linked environment")
         return (thread["environmentId"], thread["threadId"]), thread.get("status")
 
     def threads(self, project=None, title=None, complete=False):
         """The threads of the T3 projects called `project` (the
         coordinator's by default) on this machine and every reachable
-        linked one, with "environmentId" and "isCoordinatorProject"; with
-        `title`, only those whose title contains it. With
-        --linked-coordinator a coordinator project is one on a linked
-        machine at the NixOS module's project directory.
+        linked one, with "environmentId" and "machine", its name; with
+        `title`, only those whose title contains it.
 
-        `complete`, for the phone, which talks to the coordinator alone:
-        only coordinator projects' top-level threads, and with
-        --linked-coordinator, exactly one such project."""
+        `complete`, for the phone, which has no screen to choose a thread
+        on: only the coordinator projects' top-level threads, and with
+        --linked-coordinator only those of the one such project on a linked
+        machine, at the NixOS module's project directory."""
         project = project or self.project
         try:
             links = self.t3.call("t3_environment_links", {})["links"]
@@ -2420,6 +2421,7 @@ class Voice:
         places += [
             link["environmentId"] for link in links if link.get("status") == "reachable"
         ]
+        machines = {link["environmentId"]: link.get("label") for link in links}
         workspace = str(Path("/etc") / self.project)
         projects = []
         for env in places:
@@ -2454,6 +2456,7 @@ class Voice:
             if complete and not coordinator:
                 continue
             env = where.get("environmentId")
+            machine = (machines[env] or env) if env else "this machine"
             params = {**where, "projectId": project_id, "limit": 50}
             if title is not None:
                 params["titleContains"] = title
@@ -2462,11 +2465,10 @@ class Voice:
             while True:
                 listed = self.call_on(env, "t3_thread_list", params)
                 threads.extend(
-                    {**t, "environmentId": env, "isCoordinatorProject": coordinator}
+                    {**t, "environmentId": env, "machine": machine}
                     for t in listed["threads"]
                 )
-                # The phone wants only the latest; a title, every match.
-                if complete or listed.get("nextCursor") is None:
+                if listed.get("nextCursor") is None:
                     break
                 params["cursor"] = listed["nextCursor"]
         return threads
