@@ -12,22 +12,26 @@ let
   user = "agent";
   # Pinned so the slice below can name it.
   uid = 1001;
-  # Two fine-grained PATs, because one can only reach the repos of a single
-  # owner: the personal token (LorenzBischof: contents read, PRs; read access
-  # to public repos anywhere) and the org token (lorenzbischof-agents: full
-  # access). git and gh share one rule: the org token for lorenzbischof-agents,
-  # the personal token for everything else. Both keep a lifetime of at most
-  # 366 days, as the NixOS enterprise refuses longer-lived fine-grained tokens
-  # (the org token reads nixpkgs when forking it). Both are read from their
-  # agenix file per request, so neither is in the config or the environment,
-  # where `git config -l` or `env` would print it.
+  # Three fine-grained PATs, because one can only reach the repos of a single
+  # owner, with the same permissions on all of them: the personal token
+  # (LorenzBischof: contents read, PRs; read access to public repos anywhere),
+  # the org token (lorenzbischof-agents: full access) and the bern-3d token
+  # (LorenzBischof/bern-3d only: contents, workflows, actions and PRs, read and
+  # write). git and gh share one rule: the org token for lorenzbischof-agents,
+  # the bern-3d token for that repo, the personal token for everything else. The
+  # personal and org tokens keep a lifetime of at most 366 days, as the NixOS
+  # enterprise refuses longer-lived fine-grained tokens (the org token reads
+  # nixpkgs when forking it). All are read from their agenix file per request,
+  # so none is in the config or the environment, where `git config -l` or `env`
+  # would print it.
   orgToken = config.age.secrets.agents-push-org.path;
   personalToken = config.age.secrets.agents-pr.path;
+  bern3dToken = config.age.secrets.agents-push-bern-3d.path;
 
   # git appends the operation, so this runs as `<helper> <file> get|store|erase`
   # and only answers get. Git only asks after a 401, so public clones stay
   # anonymous until GitHub demands authentication. An empty helper resets the
-  # list, so the org section replaces the catch-all instead of adding to it.
+  # list, so a narrower section replaces the catch-all instead of adding to it.
   credentialHelper = pkgs.writeShellScript "git-credential-token-file" ''
     [ "$2" = get ] || exit 0
     printf 'username=x-access-token\npassword=%s\n' "$(< "$1")"
@@ -41,6 +45,9 @@ let
   # `glab auth login` makes itself git's helper for gitlab.com with `git config
   # --global`, which fails on this read-only file. Finding a glab helper
   # already set there, it skips that step.
+  #
+  # git matches a section's path only up to a slash, so bern-3d needs one with
+  # .git and one without.
   gitConfig = pkgs.writeText "agent-gitconfig" ''
     [credential "https://github.com"]
       helper =
@@ -48,6 +55,12 @@ let
     [credential "https://github.com/lorenzbischof-agents"]
       helper =
       helper = ${credentialHelper} ${orgToken}
+    [credential "https://github.com/LorenzBischof/bern-3d"]
+      helper =
+      helper = ${credentialHelper} ${bern3dToken}
+    [credential "https://github.com/LorenzBischof/bern-3d.git"]
+      helper =
+      helper = ${credentialHelper} ${bern3dToken}
     [credential "https://gitlab.com"]
       helper =
       helper = !${lib.getExe pkgs.glab} auth git-credential
@@ -56,13 +69,14 @@ let
   # gh only reads GH_TOKEN, so pick it per call by the same rule: the org
   # token for `gh repo fork` (the fork is created in the org) and for any
   # argument that names an org repo (`-R lorenzbischof-agents/REPO`, an API
-  # path or URL), the personal token otherwise. Arguments are matched by
-  # prefix, so a PR body that mentions the org changes nothing. A wrong pick
-  # fails with 403/404 rather than writing anywhere, and a GH_TOKEN set by the
-  # caller wins.
+  # path or URL), the bern-3d token for one that names that repo, the personal
+  # token otherwise. Arguments are matched from their start, so a PR body that
+  # mentions the org changes nothing. A wrong pick fails with 403/404 rather
+  # than writing anywhere, and a GH_TOKEN set by the caller wins.
   gh = pkgs.writeShellApplication {
     name = "gh";
     text = ''
+      shopt -s extglob
       if [[ -z ''${GH_TOKEN-} ]]; then
         token=${personalToken}
         if [[ "''${1-} ''${2-}" == "repo fork" ]]; then
@@ -74,6 +88,9 @@ let
               repos/lorenzbischof-agents/* | /repos/lorenzbischof-agents/* | \
               https://github.com/lorenzbischof-agents/*)
               token=${orgToken}
+              ;;
+            ?(--repo=|?(/)repos/|https://github.com/)lorenzbischof/bern-3d?(.git|[/?]*))
+              token=${bern3dToken}
               ;;
           esac
         done
@@ -381,5 +398,9 @@ in
     "L+ /home/${user}/.config/git/config - - - - ${gitConfig}"
     "L+ /home/${user}/CLAUDE.md - - - - ${agentInstructions}"
     "L+ /home/${user}/.codex/AGENTS.md - - - - ${agentInstructions}"
+    # The bern-3d token's hand-made setup from 2026-12-27, which would override
+    # the config above. Drop both once deployed.
+    "r /home/${user}/.gitconfig"
+    "R /home/${user}/.config/agent-tokens"
   ];
 }
