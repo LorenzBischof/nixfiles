@@ -113,6 +113,7 @@ import langid.langid
 import numpy as np
 import onnxruntime as ort
 import sherpa_onnx
+from num2words import num2words
 
 RATE = 16000
 FRAME = 512  # 32 ms, the only size Silero takes at 16 kHz
@@ -1404,6 +1405,102 @@ def speakable(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# TODO: Kokoro drops, unsaid, each word its lexicon lacks (see kokoroVoice
+# in default.nix). Its words end only at spaces and ,.!?;: so a quote or
+# bracket glued to a word is unknown too, and the lexicon has no digits.
+# sayable() works around both; drop it once sherpa-onnx normalizes text and
+# says unknown words (k2-fsa/sherpa-onnx#4247, open as of 2026-12), keeping
+# only the log of words still unsaid.
+MONTHS = "January February March April May June July August September October November December".split()
+UNSAYABLE = re.compile(r"[^\w\s',.!?;:-]|_")
+SAID_WORD = re.compile(r"[\w'-]+")
+
+
+def number_words(match):
+    """A number as it is said: a four-digit one as a year is, 2.0.4 a point
+    at a time, 3.10 a digit at a time after the point."""
+    text = match.group()
+    if text.count(".") > 1:
+        return " point ".join(num2words(int(part)) for part in text.split("."))
+    whole, _, fraction = text.replace(",", "").partition(".")
+    said = num2words(int(whole), to="year" if len(text) == 4 else "cardinal")
+    if fraction:
+        said += " point " + " ".join(num2words(int(digit)) for digit in fraction)
+    return said
+
+
+def time_words(match):
+    """14:05 as "fourteen oh five", 9:00 as "nine o'clock"."""
+    hour, minute = int(match[1]), int(match[2])
+    if hour > 23 or minute > 59:
+        return match.group()
+    if minute == 0:
+        return f"{num2words(hour)} o'clock"
+    return f"{num2words(hour)} {'oh ' if minute < 10 else ''}{num2words(minute)}"
+
+
+def date_words(match):
+    """2026-12-27 as "December twenty-seventh, 2026"."""
+    month, day = int(match[2]), int(match[3])
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return match.group()
+    return f"{MONTHS[month - 1]} {num2words(day, to='ordinal')}, {match[1]}"
+
+
+def spelled(word, known):
+    """A word as words Kokoro has, or None: an acronym a letter at a time
+    ("PRs")."""
+    if word.lower() in known:
+        return word
+    if word.endswith("'s"):  # "repo's" sounds as "repos" does
+        stem = word[:-2]
+        form = stem + ("es" if re.search(r"(s|x|z|ch|sh)$", stem.lower()) else "s")
+        if form.lower() in known:
+            return form
+    acronym = re.fullmatch(r"([A-Z]{2,5})('?s)?", word)
+    if acronym and all(letter.lower() in known for letter in acronym[1]):
+        letters = list(acronym[1])
+        if acronym[2]:  # "PRs", "PR's": the last letter's possessive
+            letters[-1] += "'s"
+        return " ".join(letters)
+    return None
+
+
+def sayable(text, known):
+    """The text in words Kokoro can say, and the words it would still drop."""
+    text = text.replace("’", "'").replace("‘", "'")
+    text = re.sub(r"(?<=\d)–(?=\d)", " to ", text)
+    text = re.sub(r"\s*[—–]\s*", ", ", text)
+    text = text.replace("&", " and ").replace("%", " percent")
+    text = re.sub(r"(?<![\d-])(\d{4})-(\d\d)-(\d\d)(?![\d-])", date_words, text)
+    text = re.sub(r"(?<![\d.:])(\d{1,2}):(\d\d)(?![\d:])", time_words, text)
+    text = re.sub(r"(?<![\w.])[-−](?=\d)", " minus ", text)  # not "1-2"
+    text = re.sub(r"(?<![\w.])\.(?=\d)", " point ", text)  # ".5"
+    text = re.sub(
+        r"\b(\d+)(?:st|nd|rd|th)\b", lambda m: num2words(int(m[1]), to="ordinal"), text
+    )
+    # Apart from letters too: "k3s" is said "k three s".
+    text = re.sub(
+        r"(?<!\d)(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)*)(?!\d)",
+        lambda m: f" {number_words(m)} ",
+        text,
+    )
+    text = re.sub(r"\s+", " ", UNSAYABLE.sub(" ", text))
+    text = re.sub(r" (?=[,.!?;:])", "", text).strip()
+    unknown = []
+
+    def word(match):
+        token = match.group().strip("'")  # quotation marks, or "users'"
+        if token.lower() in known:  # "e-mail" as one word too
+            return token
+        parts = [part for part in token.split("-") if part]
+        said = [spelled(part, known) for part in parts]
+        unknown.extend(part for part, words in zip(parts, said) if words is None)
+        return " ".join(words or part for part, words in zip(parts, said))
+
+    return re.sub(r" +", " ", SAID_WORD.sub(word, text)).strip(), unknown
+
+
 SENTENCE = re.compile(r"(?<=[.!?])\s+")
 # A reply's first sentence this long is read a clause at a time, so the
 # reading starts sooner: 0.6 s rather than 3.0 s on 25 words (2026-12-10).
@@ -1767,6 +1864,7 @@ class Speaker:
     def __init__(self, model_dir, others):
         self.model_dir = Path(model_dir)
         self.tts = None
+        self.known = set()  # the lexicon's words, set by load()
         self.queue = queue.Queue()
         self.lock = threading.Lock()
         # Notified when a sentence is queued: run() waits on it while idle,
@@ -1786,12 +1884,17 @@ class Speaker:
         threading.Thread(target=self.run, daemon=True).start()
 
     def load(self):
+        # lexicon-extra.txt (kokoro-lexicon.py) last: its respellings win.
+        lexicons = [
+            self.model_dir / "lexicon-us-en.txt",
+            self.model_dir / "lexicon-extra.txt",
+        ]
         kokoro = sherpa_onnx.OfflineTtsKokoroModelConfig(
             model=str(self.model_dir / "model.onnx"),
             voices=str(self.model_dir / "voices.bin"),
             tokens=str(self.model_dir / "tokens.txt"),
             data_dir=str(self.model_dir / "espeak-ng-data"),
-            lexicon=str(self.model_dir / "lexicon-us-en.txt"),
+            lexicon=",".join(map(str, lexicons)),
         )
         # 8 threads is only 0.1 s faster on a short sentence; 6 leaves the
         # capture loop room to hear a barge-in while a reply is made.
@@ -1801,6 +1904,11 @@ class Speaker:
             )
         )
         self.tts = sherpa_onnx.OfflineTts(config)
+        known = set()
+        for path in lexicons:
+            with path.open(encoding="utf-8") as f:
+                known.update(line.split(" ", 1)[0].lower() for line in f)
+        self.known = known
 
     def say(self, text, reply=None):
         if not settings["readAloud"]:
@@ -2084,11 +2192,17 @@ class Speaker:
             try:
                 if self.tts is None:
                     self.load()
-                audio = self.tts.generate(
-                    sentence, sid=VOICE_ID, speed=settings["voiceSpeed"]
+                said, unknown = sayable(sentence, self.known)
+                if unknown:
+                    log(f"  not in the voice's lexicon, so unsaid: {unknown}")
+                # Nothing to say ("😀") makes no audio, at sample rate 0.
+                audio = said and self.tts.generate(
+                    said, sid=VOICE_ID, speed=settings["voiceSpeed"]
                 )
             except Exception as e:
                 log(f"speech failed: {e}")
+                audio = None
+            if not audio or not audio.sample_rate:
                 with self.lock:
                     self.making = None
                 continue

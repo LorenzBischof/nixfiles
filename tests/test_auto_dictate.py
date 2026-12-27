@@ -2307,5 +2307,66 @@ class LinkedEnvironmentTests(unittest.TestCase):
         )
 
 
+class SayableTests(unittest.TestCase):
+    """What the voice is given: sherpa-onnx drops each word its lexicon lacks."""
+
+    known = set(
+        "i opened the and it gets user's p r p's r's k s v each one says done "
+        "mostly or it's fine repos one two three four five six seven zero "
+        "seventy twenty percent on at oh fourteen point".split()
+    )
+
+    def test_known_words_pass(self):
+        text = "I opened the PR and it gets the user's"
+        self.assertEqual(
+            dictate.sayable(text, self.known),
+            ("I opened the P R and it gets the user's", []),
+        )
+
+    def test_quotes_brackets_and_dashes_are_taken_off_words(self):
+        said, unknown = dictate.sayable(
+            "It says “done” (mostly) — and/or it’s fine.", self.known
+        )
+        self.assertEqual(said, "It says done mostly, and or it's fine.")
+        self.assertEqual(unknown, [])
+
+    def test_numbers_dates_and_times_become_words(self):
+        said, _ = dictate.sayable(
+            "2 PRs, 75% on 2026-12-27 at 14:05, v2.0.4", self.known
+        )
+        self.assertEqual(
+            said,
+            "two P R's, seventy five percent on December twenty seventh, "
+            "twenty twenty six at fourteen oh five, v two point zero point four",
+        )
+
+    def test_numbers_keep_their_digits(self):
+        for text, said in (
+            ("3.10", "three point one zero"),
+            ("1,234", "one thousand, two hundred and thirty four"),
+            ("1,2,3", "one, two, three"),
+            ("1–2", "one to two"),
+            ("25:99", "twenty five: ninety nine"),
+            ("-5 and −5", "minus five and minus five"),
+            ("1-2", "one two"),
+            ("a .5 cut", "a point five cut"),
+        ):
+            self.assertEqual(dictate.sayable(text, set())[0], said, text)
+
+    def test_acronyms_and_mixed_words_are_spelled(self):
+        said, unknown = dictate.sayable("PRs and PR's and k3s", self.known)
+        self.assertEqual(said, "P R's and P R's and k three s")
+        self.assertEqual(unknown, [])
+
+    def test_possessive_said_as_plural(self):
+        self.assertEqual(dictate.sayable("the repo's", self.known), ("the repos", []))
+
+    def test_unknown_words_are_reported(self):
+        self.assertEqual(
+            dictate.sayable("each one nixes it", self.known),
+            ("each one nixes it", ["nixes"]),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
