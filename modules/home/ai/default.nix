@@ -378,8 +378,10 @@ in
             # Where t3-voice-login saves it.
             "--t3-token=%S/auto-dictate/t3-token.json"
           ]
-          ++ lib.optional (voiceCfg.enable && !coordinatorCfg.enable) "--linked-coordinator"
           ++ lib.optionals voiceCfg.phoneLink.enable [
+            # The phone has no screen to choose a coordinator on: always the
+            # vps's.
+            "--linked-coordinator"
             "--phone-link=%t/phone-link/on"
             "--local-dictation=%t/auto-dictate-local"
           ]
