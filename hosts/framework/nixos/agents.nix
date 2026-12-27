@@ -8,6 +8,9 @@
   # screen. Its watch-thread script needs the t3 CLI, which the desktop app
   # doesn't put in PATH.
   my.programs.coordinator.enable = true;
+  # Task work belongs on the vps; framework runs only what needs its GPU,
+  # screen or devices.
+  my.programs.coordinator.taskMachine = "vps";
   environment.systemPackages = [
     (pkgs.llm-agents.t3code.override { providerPackages = [ ]; })
   ];

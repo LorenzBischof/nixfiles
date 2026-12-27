@@ -1,4 +1,4 @@
-"""Wait for a local T3 thread from a background command."""
+"""Wait for a T3 thread, on this machine or a linked one, from a background command."""
 
 import argparse
 import contextlib
@@ -142,6 +142,12 @@ def wait_for_thread(call, thread_id, after_pending, deadline):
     return None, None
 
 
+def parse_environment_id(value):
+    if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", value):
+        raise argparse.ArgumentTypeError("expected a T3 environment ID")
+    return value
+
+
 def parse_thread_id(value):
     # T3 also returns namespaced IDs for threads launched through MCP.
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:_-]*", value):
@@ -153,13 +159,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("thread_id", type=parse_thread_id)
     parser.add_argument("--after-pending", metavar="REQUEST_MARKER")
+    parser.add_argument(
+        "--environment",
+        metavar="ENVIRONMENT_ID",
+        type=parse_environment_id,
+        help="a linked machine's environment ID, for a thread there",
+    )
     args = parser.parse_args()
     thread_id = args.thread_id
     base_dir = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3").expanduser()
     try:
         # Renew connections for long jobs with a fresh scoped session.
         while True:
-            with local_mcp(base_dir) as call:
+            with local_mcp(base_dir) as local_call:
+                # The local server relays the calls to a linked machine. It
+                # rejects its own ID, so only another machine's is passed.
+                def call(tool, **arguments):
+                    if args.environment:
+                        arguments["environmentId"] = args.environment
+                    return local_call(tool, **arguments)
+
                 status, marker = wait_for_thread(
                     call, thread_id, args.after_pending, time.monotonic() + 50 * 60
                 )
