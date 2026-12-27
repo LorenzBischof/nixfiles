@@ -83,11 +83,11 @@ Have your branch reviewed as in "Before pushing for a PR". Push it only when the
 
 # GitHub
 
-`git` and `gh` are already authenticated. Don't set `GH_TOKEN`, don't run `gh auth login`, and never read, print or copy a token. Both tools use the `lorenzbischof-agents` org token (full access to the org) for repos in `lorenzbischof-agents`, a token of its own for `LorenzBischof/bern-3d` (read and write contents, workflows, Actions and PRs), and a personal token (read contents and open PRs on `LorenzBischof` repos, read public repos anywhere) for everything else. So:
+`git` and `gh` are already authenticated. Don't set `GH_TOKEN`, don't run `gh auth login`, and never read, print or copy a token. Both tools use the `lorenzbischof-agents` org token (full access to the org) for repos in `lorenzbischof-agents` and a personal token (read contents and open PRs on `LorenzBischof` repos, read public repos anywhere) for everything else. So:
 
 - You can clone and fetch any public repo and any `LorenzBischof` repo, private ones included.
-- You can push only to repos in `lorenzbischof-agents`, where forks always go, and to `LorenzBischof/bern-3d`: there, push straight to `main` on `origin`, with no fork or PR, whatever the rules for other `LorenzBischof` repos say.
-- `gh` uses the org token for `gh repo fork` and for calls with an argument that starts with an org repo: `-R lorenzbischof-agents/REPO`, `repos/lorenzbischof-agents/…` in `gh api`, or a `https://github.com/lorenzbischof-agents/…` URL. It uses the bern-3d token when an argument names `LorenzBischof/bern-3d` the same way, so pass `-R LorenzBischof/bern-3d` even inside its clone. Everything else, including `gh pr create --head lorenzbischof-agents:BRANCH`, uses the personal token.
+- You can push only to repos in `lorenzbischof-agents`, where forks always go.
+- `gh` uses the org token for `gh repo fork` and for calls with an argument that starts with an org repo: `-R lorenzbischof-agents/REPO`, `repos/lorenzbischof-agents/…` in `gh api`, or a `https://github.com/lorenzbischof-agents/…` URL. Everything else, including `gh pr create --head lorenzbischof-agents:BRANCH`, uses the personal token.
 
 ## Contributing
 
