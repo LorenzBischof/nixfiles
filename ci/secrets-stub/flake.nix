@@ -59,6 +59,7 @@
         ];
         vps = ageSecrets [
           "agents-pr"
+          "agents-push-bern-3d"
           "agents-push-org"
           "cloudflare-dns-token"
           "cooklang-deploy-key"
