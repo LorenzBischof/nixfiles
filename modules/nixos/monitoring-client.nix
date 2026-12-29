@@ -62,10 +62,24 @@ in
       type = lib.types.str;
       default = config.networking.hostName;
       description = ''
-        Value of the `instance` label for this host. Only applied in `push`
-        mode (Alloy relabels to it); in `pull` mode the nas assigns the label
-        from its scrape target.
+        Value of the `instance` label for this host: on its metrics in `push`
+        mode (Alloy relabels to it; in `pull` mode the nas assigns the label
+        from its scrape target), and on its journal and as its Loki tenant
+        with `logs.enable`.
       '';
+    };
+
+    logs = {
+      enable = lib.mkEnableOption ''
+        shipping this host's journal through Alloy to the Loki the agents on
+        the vps query (hosts/vps/observability.nix), as tenant `instance`
+      '';
+
+      url = lib.mkOption {
+        type = lib.types.str;
+        default = "http://vps:3100/loki/api/v1/push";
+        description = "Loki push endpoint, by default over the tailnet.";
+      };
     };
 
     remoteWriteUrl = lib.mkOption {
@@ -79,6 +93,43 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # Labels as in Prometheus' `instance`, so one selector works in both
+    # stores. User units log under user@<uid>.service with their own name in
+    # _SYSTEMD_USER_UNIT, hence `user_unit`; anything more is left out of the
+    # labels to keep their cardinality down.
+    environment.etc."alloy/journal.alloy" = lib.mkIf cfg.logs.enable {
+      text = ''
+        loki.relabel "journal" {
+          forward_to = []
+          rule {
+            source_labels = ["__journal__systemd_unit"]
+            target_label  = "unit"
+          }
+          rule {
+            source_labels = ["__journal__systemd_user_unit"]
+            target_label  = "user_unit"
+          }
+          rule {
+            source_labels = ["__journal_priority_keyword"]
+            target_label  = "priority"
+          }
+        }
+
+        loki.source.journal "journal" {
+          forward_to    = [loki.write.agents.receiver]
+          relabel_rules = loki.relabel.journal.rules
+          labels        = { instance = "${cfg.instance}" }
+        }
+
+        loki.write "agents" {
+          endpoint {
+            url       = "${cfg.logs.url}"
+            tenant_id = "${cfg.instance}"
+          }
+        }
+      '';
+    };
+
     # 0755 so a node exporter under a (dynamic) user can read the textfiles.
     systemd.tmpfiles.settings."10-monitoring-client" = {
       ${cfg.textfileDirectory}.d = {
@@ -134,7 +185,7 @@ in
       config.services.prometheus.exporters.node.port
     ];
 
-    services.alloy.enable = lib.mkIf (cfg.mode == "push") true;
+    services.alloy.enable = lib.mkIf (cfg.mode == "push" || cfg.logs.enable) true;
 
     environment.etc."alloy/config.alloy" = lib.mkIf (cfg.mode == "push") {
       text = ''

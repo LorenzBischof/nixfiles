@@ -62,6 +62,7 @@ in
       "processes"
       "textfile"
     ];
+    logs.enable = true;
   };
 
   systemd.services.watchdog-clear = {
@@ -111,6 +112,9 @@ in
       # laptop via Alloy) that the nas cannot reliably scrape itself. Reachable
       # only over Tailscale (see firewall rule below).
       extraFlags = [ "--web.enable-remote-write-receiver" ];
+      # A copy of everything, framework's pushes included, for the agents on
+      # the vps, who cannot reach this host (hosts/vps/observability.nix).
+      remoteWrite = [ { url = "http://vps:9090/api/v1/write"; } ];
       scrapeConfigs = [
         {
           # Every node exporter shares job="node"; hosts are told apart by the
@@ -144,6 +148,27 @@ in
           static_configs = [
             {
               targets = [ "vps:12345" ];
+              labels.instance = "vps";
+            }
+          ];
+        }
+        {
+          # For the remote_write lag to the vps below.
+          job_name = "prometheus";
+          static_configs = [
+            {
+              targets = [ "localhost:${toString config.services.prometheus.port}" ];
+              labels.instance = "nas";
+            }
+          ];
+        }
+        {
+          # The agents' Loki on vps (hosts/vps/observability.nix); TargetDown
+          # covers it dying, the agents group below its tenants going quiet.
+          job_name = "loki";
+          static_configs = [
+            {
+              targets = [ "vps:3100" ];
               labels.instance = "vps";
             }
           ];
@@ -291,6 +316,35 @@ in
                 annotations:
                   summary: "Valid MCP token presented from outside the Anthropic egress range"
                   description: "{{ $value | printf \"%.0f\" }} requests to the public MCP name on {{ $labels.instance }} carried a bearer token that matches but came from an address outside the allowed egress range. The address check refused them, but the token is held somewhere it should not be: rekey mcp-nginx-auth."
+          - name: agents
+            rules:
+              # A dead shipper looks just like a quiet host, so an agent would
+              # read "no errors". nas and vps always log; framework sleeps, so
+              # it has no rule. absent_over_time covers a tenant that never
+              # arrived or vanished with a Loki restart.
+              - alert: LogShippingStale
+                expr: >-
+                  sum by (tenant) (increase(loki_distributor_lines_received_total{tenant=~"nas|vps"}[30m])) == 0
+                  or absent_over_time(loki_distributor_lines_received_total{tenant="nas"}[1h])
+                  or absent_over_time(loki_distributor_lines_received_total{tenant="vps"}[1h])
+                for: 5m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "No {{ $labels.tenant }} journal lines reached the agents' Loki for 30m"
+                  description: "The Loki on vps has received no journal lines from {{ $labels.tenant }} for over 30 minutes, so agents querying it see a quiet host. Check alloy.service on {{ $labels.tenant }}."
+              # samples_failed stays 0 while remote_write retries, so key off how
+              # old the newest sent sample is; this host scrapes every 15s.
+              - alert: MetricsCopyLagging
+                expr: >-
+                  time() - max_over_time(prometheus_remote_storage_queue_highest_sent_timestamp_seconds{job="prometheus"}[5m])
+                  > 600
+                for: 15m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "The metrics copy on vps trails by {{ $value | printf \"%.0f\" }}s"
+                  description: "The nas Prometheus has not remote-written to the Prometheus on vps for over 10 minutes, so agents querying it see old data. Check prometheus.service on vps."
           - name: autoupgrade
             rules:
               # Informational heads-up while an upgrade build is actually running.
