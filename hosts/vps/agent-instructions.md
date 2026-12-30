@@ -17,7 +17,25 @@ Before working around a limitation, find where it comes from. If it comes from a
 
 ## Starting other agents
 
-Some steps below start a separate agent (its own task and worktree, outliving you and followed by the user), a helper (an agent with a role brief, such as `bug-reviewer`, that reports back to you) or a background command; start them the way your front end provides.
+Some steps below start a separate agent (its own task and worktree, outliving you and followed by the user), a helper (an agent with a role brief that reports back to you, see below) or a background command; start them the way your front end provides.
+
+### Helpers
+
+Start a helper with `delegate_task`, on the first model in its row that has quota. If none has, skip the helper rather than wait and say so in the PR body. Begin its task with "Read `/etc/agent-roles/ROLE.md` and follow it."
+
+| Helper | Model (`providerInstanceId`: `model`) | Fallback |
+|---|---|---|
+| `bug-reviewer`, `simplifier` | `antigravity`: `gemini-4-neon` | `codex`: `gpt-6.2-sol` |
+| `security-reviewer` | Claude: `claude-opus-5-6` | `codex`: `gpt-6.2-sol` |
+| `screenshotter` | Claude: `claude-opus-5-6` | none |
+
+Before the first helper, check once what is left, in percent:
+
+```bash
+t3 usage limits | jq -c '(.accounts[] | [.displayName, (.limits.windows[] | {(.label): .remainingPercent})]), .notices'
+```
+
+A model has quota when every window of its account that covers it has at least 20 left; an account missing from the output has none. "Claude" is whichever Claude account has more left. `orchestrator_capabilities` maps the names to `providerInstanceId`s. If the command fails, assume every model has quota.
 
 ## Browsing
 
@@ -134,7 +152,11 @@ Have a `screenshotter` helper capture them, with the task "Capture CHANGE from B
 
 A small change skips the review and goes straight to pushing. A change is small when its whole diff is a few lines (about 20 changed lines at most) that you can check by reading them, it adds no new file, feature or logic, and it could not affect security (see below). A typo or wording fix, a renamed value, a version or hash bump, a one-line config tweak and the like qualify. When unsure whether a change is small, review it. Everything else, including a small change that does affect security, is reviewed. Skipping the review leaves ordinary verification as it is: still build, test and check the change as the task needs, and give a user-facing change its screenshot.
 
-Have the change reviewed first, for bugs, for what it could do without and for security: start the `bug-reviewer`, `simplifier` and `security-reviewer` helpers at once, each with the task "Review git diff BASE...HEAD in REPO_PATH. WHAT_IT_IS_FOR.", and wait for all of them.
+Have the change reviewed first: start the `bug-reviewer`, `simplifier` and `security-reviewer` helpers at once, each with the task "Review git diff BASE...HEAD in REPO_PATH. WHAT_IT_IS_FOR.", and wait for all of them.
+
+For a large or risky change, add a second `bug-reviewer` on `codex`: `gpt-6.3-astra`, if it has quota. For performance work, ask `gemini-4-neon` (same fallback) for ideas before you build, without a brief, and to review the result against them.
+
+In the PR body, note which model did each review and what it found.
 
 Start `security-reviewer` only when the change could affect security: where secrets go, who can access what, how untrusted input is handled, or what code is trusted.
 
