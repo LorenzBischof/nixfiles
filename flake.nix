@@ -52,7 +52,7 @@
     # Pinned to a release tag: main carries release candidates. Dependabot bumps
     # the tag in this URL like basic-memory's and egm's, and skips pre-releases.
     voxtype = {
-      url = "github:peteonrails/voxtype/v1.3.2";
+      url = "github:peteonrails/voxtype/v1.4.5";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixos-agent-test-vm.url = "github:lorenzbischof/nixos-agent-test-vm";
