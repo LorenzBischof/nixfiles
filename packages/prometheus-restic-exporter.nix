@@ -11,7 +11,8 @@
 # here instead of patching 1.7.0. Drop this once nixpkgs bumps the package past
 # 2.1.0.
 python3.pkgs.buildPythonApplication rec {
-  pname = "prometheus-restic-exporter";
+  # Must match the project name in pyproject.toml for the metadata check.
+  pname = "restic-exporter";
   version = "2.1.2";
   pyproject = true;
 
