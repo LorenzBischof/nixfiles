@@ -99,6 +99,11 @@ in
     packages = [
       pkgs.kubectl
       pkgs.kubernetes-helm
+      # Bare crictl looks for rootful k3s's socket under /run/k3s.
+      (pkgs.writeShellScriptBin "k3s-crictl" ''
+        exec ${k3s}/bin/k3s crictl \
+          --runtime-endpoint unix:///run/user/${toString agent.uid}/k3s/containerd/containerd.sock "$@"
+      '')
     ];
   };
 
