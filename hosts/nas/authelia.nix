@@ -14,6 +14,11 @@ let
     proxy_pass http://unix:${socket}:/api/verify;
     ## Headers
     ## The headers starting with X-* are required.
+    ## Headers set here replace all the http-level ones from
+    ## recommendedProxySettings; gixy fails the build if any is missing.
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Server $hostname;
     proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
     proxy_set_header X-Original-Method $request_method;
     proxy_set_header X-Forwarded-Method $request_method;
