@@ -23,6 +23,10 @@
           value = "semantic";
           locked = false;
         };
+        autoResumeLimitedThreads = {
+          value = true;
+          locked = false;
+        };
       };
     };
   };
