@@ -58,6 +58,15 @@ in
         # Under rootless, servicelb would have k3s publish each LoadBalancer
         # Service's ports on this host. Ingress is the Tailscale operator's.
         "--disable=servicelb"
+        # Pods share a bridge, so one answering another directly skips undoing
+        # the Service's DNAT, and cluster DNS with it. br_netfilter caught that
+        # until Linux 6.18.71 disabled it in user namespaces as too buggy; it
+        # goes away altogether in 2027. Masquerading needs no bridge filtering:
+        # replies return through the node, and Service backends see the node's
+        # address instead of the client pod's.
+        # Not covered: a NetworkPolicy no longer sees a pod reaching another by
+        # pod IP.
+        "--kube-proxy-arg=masquerade-all=true"
       ];
       ExecReload = "${pkgs.coreutils}/bin/kill -s HUP $MAINPID";
       # Kubelet makes a cgroup per pod under this unit.
