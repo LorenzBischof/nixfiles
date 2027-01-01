@@ -19,6 +19,8 @@ Before working around a limitation, find where it comes from. If it comes from a
 
 Some steps below start a separate agent (its own task and worktree, outliving you and followed by the user), a helper (an agent with a role brief, such as `bug-reviewer`, that reports back to you) or a background command; start them the way your front end provides.
 
+Start a separate agent for a Git project in a new worktree from the remote's default branch, fetched first (in T3 Code, `workspaceStrategy` with `startFromOrigin: true`). The project's own checkout may be old or on another branch.
+
 ## Browsing
 
 For anything on the web, from finding a product to checking a page you built, use T3 Code's browser, the `preview_*` tools. It also reaches this host's ports, so use it to show the user a page served here.
