@@ -82,6 +82,31 @@ let
     '';
   };
 
+  # Whether the next boot brings a generation the running system isn't, as
+  # an upgrade with operation "boot" leaves it. Only when that is the newest
+  # generation: a profile rolled back below it is not an upgrade to offer. A
+  # running specialisation counts as the generation it belongs to.
+  upgradeStaged = pkgs.writeShellApplication {
+    name = "upgrade-staged";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = ''
+      profiles=/nix/var/nix/profiles
+      profile=$(readlink -f "$profiles/system")
+      running=$(readlink -f /run/current-system)
+      # ls -v for the numeric order; the names are system-N-link.
+      # shellcheck disable=SC2012
+      newest=$(ls -dv "$profiles"/system-*-link | tail -n1)
+      staged=false
+      if [ "$profile" = "$(readlink -f "$newest")" ]; then
+        staged=true
+        for system in "$profile" "$profile"/specialisation/*; do
+          [ "$(readlink -f "$system")" = "$running" ] && staged=false
+        done
+      fi
+      echo "$staged"
+    '';
+  };
+
   idleInhibitUnit = "idle-inhibit.service";
 
   # Reports the reasons of every active idle inhibitor, and whether the one
@@ -547,6 +572,10 @@ let
         // which the module shows as auto-upgrade off.
         readonly property bool autoUpgrade: ${lib.boolToString osConfig.my.system.autoUpgrade.enable}
         readonly property string upgradeInfo: ${builtins.toJSON (lib.getExe upgradeInfo)}
+        // Upgrades are staged, and switched to from the dropdown
+        // (hosts/framework/nixos/autoupgrade.nix).
+        readonly property bool upgradeStages: ${lib.boolToString (osConfig.my.system.autoUpgrade.operation == "boot")}
+        readonly property string upgradeStaged: ${builtins.toJSON (lib.getExe upgradeStaged)}
         readonly property string systemctl: ${builtins.toJSON (lib.getExe' pkgs.systemd "systemctl")}
 
         FontMetrics {

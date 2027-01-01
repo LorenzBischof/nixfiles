@@ -3,8 +3,9 @@ import Quickshell.Services.UPower
 
 // Contents of the auto-upgrade dropdown: where the upgrade stands and what
 // main has beyond it, what is deployed (the commit, its generation) and when
-// it was last checked, a switch for the timer, and a row that starts an
-// upgrade now instead of at the next timer tick.
+// it was last checked, a switch for the timer, a row that starts an upgrade
+// now instead of at the next timer tick, and where upgrades are staged for the
+// next boot, a row that switches to a staged one now.
 Column {
     id: root
 
@@ -16,8 +17,12 @@ Column {
     required property bool scheduled
     required property bool canSchedule
     required property var info
+    required property bool stages
+    required property bool staged
+    required property bool switching
 
     signal upgradeNow
+    signal switchNow
     signal toggleSchedule
     signal openUrl(string url)
 
@@ -145,5 +150,18 @@ Column {
         spinning: root.running
 
         onClicked: root.upgradeNow()
+    }
+
+    MenuRow {
+        width: parent.width
+        visible: root.stages
+        interactive: root.staged && !root.switching && !root.running
+
+        icon: "󰜉"
+        text: root.switching ? "Switching" : "Switch now"
+        detail: root.staged || root.switching ? "" : "nothing staged"
+        spinning: root.switching
+
+        onClicked: root.switchNow()
     }
 }
